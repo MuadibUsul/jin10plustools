@@ -1,0 +1,46 @@
+name: Install smoke test
+# Proves a fresh Linux host can deploy PLUS with ./install.sh (build, start, bootstrap admin, log in).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - install.sh
+      - docker-compose.yml
+      - .env.example
+      - jin10-server/Dockerfile
+      - .github/workflows/install-smoke.yml
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the one-command installer
+        env:
+          PLUS_ADMIN_PASSWORD: ci-smoke-password-1
+          PLUS_API_PORT: '8000'
+        run: ./install.sh --email ci@example.com --name CI
+      - name: Containers are up
+        run: docker compose ps
+      - name: Pages, login and core APIs
+        run: |
+          set -euo pipefail
+          for path in / /daily/ /briefs/ /settings/ /skills/ /api/health /api/ready; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8000$path")
+            echo "$path -> $code"; [ "$code" = 200 ]
+          done
+          token=$(curl -fsS -X POST http://127.0.0.1:8000/api/auth/login -H 'Content-Type: application/json' \
+            -d '{"email":"ci@example.com","password":"ci-smoke-password-1"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8000/api/pool >/dev/null
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8000/api/briefs/data-status >/dev/null
+          echo "login and APIs OK"
+      - name: Installer is idempotent
+        run: PLUS_ADMIN_PASSWORD=ci-smoke-password-1 ./install.sh --email ci@example.com --name CI
+      - name: Worker is running
+        run: |
+          docker compose ps --status running --services | grep -x brief-worker
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=150

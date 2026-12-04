@@ -65,9 +65,10 @@ jobs:
 
       - name: Deploy only the PLUS API and worker
         env:
-          SSH_HOST: ${{ vars.PLUS_DEPLOY_HOST || '203.0.113.10' }}
-          SSH_USER: ${{ vars.PLUS_DEPLOY_USER || 'deploy' }}
+          SSH_HOST: ${{ vars.PLUS_DEPLOY_HOST }}
+          SSH_USER: ${{ vars.PLUS_DEPLOY_USER }}
         run: |
+          [[ -n "$SSH_HOST" && -n "$SSH_USER" ]] || { echo 'Set repository variables PLUS_DEPLOY_HOST and PLUS_DEPLOY_USER.' >&2; exit 1; }
           ssh_options=(-i "$HOME/.ssh/plus_deploy" -o BatchMode=yes -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             -o ConnectTimeout=10)

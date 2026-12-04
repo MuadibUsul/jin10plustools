@@ -6,7 +6,7 @@
 
 ## 环境
 
-- 服务器：`203.0.113.10`，临时 Docker Compose 项目 `news-skill-check`，不接 Caddy、不暴露公网端口。
+- 服务器：<服务器地址>，临时 Docker Compose 项目 `news-skill-check`，不接 Caddy、不暴露公网端口。
 - API 镜像：`plus-api:news-skill-check-d63d9eb`，从 `plus-api:audit-fixes-20261019` 叠加本分支 `jin10-server/app` 与 `pyproject.toml`，安装新增 `PyYAML>=6,<7`、`jsonschema>=4.23,<5`。
 - PostgreSQL：临时 `postgres:16-alpine` 容器，独立空库，仅容器网络访问；API 端口 `127.0.0.1:18080`。
 - 开关：`NEWS_SKILL_OS_ENABLED=false`；JWT 使用临时密钥。

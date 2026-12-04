@@ -148,7 +148,7 @@ PPT 由查看者本机渲染；后续在服务端导出 PNG 时，Docker 镜像�
 
 ## 线上部署（plus.example.com）
 
-共享云服务器 `203.0.113.10`（用户 `deploy`），与 example.com 等站点共用一个 Caddy（`/opt/caddy`，`caddy-caddy-1`）。
+共享云服务器（地址与 SSH 用户由部署者自行配置），与 example.com 等站点共用一个 Caddy（`/opt/caddy`，`caddy-caddy-1`）。
 
 ```bash
 bash deploy/deploy.sh      # 本机直接打包上传、在服务器构建并滚动更新（不依赖 GitHub Actions）

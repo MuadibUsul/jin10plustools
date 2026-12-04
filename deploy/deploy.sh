@@ -4,7 +4,7 @@ set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 git diff --quiet && git diff --cached --quiet || { echo 'Commit the verified release source first' >&2; exit 1; }
 revision="$(git rev-parse HEAD)"
-host="${PLUS_DEPLOY_HOST:-<ssh-user>@203.0.113.10}"
+host="${PLUS_DEPLOY_HOST:?Set PLUS_DEPLOY_HOST as user@host}"
 key="${PLUS_DEPLOY_KEY:-$(pwd)/../plus_deploy_ed25519}"
 local_python="${PLUS_LOCAL_PYTHON:-python3}"
 ssh_options=(-i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes)

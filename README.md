@@ -7,6 +7,9 @@
 仓库根目录提供跨平台统一工程入口 `plus.py`（自动识别并使用 `jin10-server/.venv`，无需手动切换目录或拼装多终端命令）：
 
 ```powershell
+# 0. 首次使用：创建虚拟环境并安装依赖（需要 Python 3.11+，推荐 3.12；Windows 不使用 Linux 锁文件）
+python plus.py setup
+
 # 1. 环境自检（检查 Python、数据库、存储卷、PDF 渲染器与端口状态）
 python plus.py doctor --sqlite
 

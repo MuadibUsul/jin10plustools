@@ -24,7 +24,7 @@ COPY jin10-server/alembic ./alembic
 COPY jin10-server/templates ./templates
 COPY skills ./skills
 
-RUN pip install --no-deps --no-build-isolation -e . && python -m pip check \
+RUN pip install --no-deps -e . && python -m pip check \
     && useradd --uid 1000 --create-home plus && mkdir -p /data/storage \
     && chmod -R a+rX /srv /opt/playwright && chown -R plus /data
 USER plus

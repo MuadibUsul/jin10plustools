@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.ai.analysis import ScoringConfig, refresh_final_score
 from app.db.models import Material, Team, User, utcnow
@@ -249,7 +249,11 @@ def changes(
     if cursor:
         ts, mid = decode_cursor(cursor)
         query = query.where(or_(Material.updated_at > ts, and_(Material.updated_at == ts, Material.id > mid)))
-    rows = list(db.scalars(query.order_by(Material.updated_at, Material.id).limit(limit + 1)))
+    rows = list(db.scalars(
+        query.options(defer(Material.raw_html), defer(Material.ai_details))
+        .order_by(Material.updated_at, Material.id)
+        .limit(limit + 1)
+    ))
     has_more = len(rows) > limit
     rows = rows[:limit]
     next_cursor = encode_cursor(rows[-1].updated_at, rows[-1].id) if rows else cursor

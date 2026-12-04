@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from fastapi.responses import JSONResponse
@@ -55,6 +56,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="PLUS Research API", version="0.2.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=5)
 
 
 @app.exception_handler(RequestValidationError)
@@ -82,8 +84,9 @@ if news_skill_os is not None:
 async def api_no_store(request, call_next):
     response = await call_next(request)
     if request.url.path.startswith('/api/'):
-        response.headers['Cache-Control'] = 'no-store'
-        response.headers['Pragma'] = 'no-cache'
+        if 'cache-control' not in response.headers:
+            response.headers['Cache-Control'] = 'no-store'
+            response.headers['Pragma'] = 'no-cache'
     return response
 
 

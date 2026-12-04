@@ -140,6 +140,8 @@ def save_points(db,team_id,category,points,job_id=None,*,source_snapshot_id=None
         units={key:unit for key,unit in UNITS[category].items() if key in item['values']}
         sha=digest({'values':item['values'],'units':units})
         if old and old.sha256==sha:continue
+        if 'id' in item['values']:
+            item = {**item, 'values': {k: v for k, v in item['values'].items() if k != 'id'}}
         new=BriefDataPoint(team_id=team_id,category=category,series=item['series'],method=item['method'],
             data_date=date.fromisoformat(item['date']),revision=max_revision.get(key,0)+1,
             values=item['values'],units=units,sha256=sha,job_id=job_id,source_snapshot_id=source_snapshot_id,

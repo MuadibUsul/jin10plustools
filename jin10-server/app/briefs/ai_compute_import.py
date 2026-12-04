@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
@@ -66,10 +67,20 @@ def _upsert(db, team_id, kind: str, rows: list[dict]) -> dict[str, int]:
             AIComputeObservation.team_id == team_id, AIComputeObservation.kind == kind))}
     inserted = updated = unchanged = 0
     stamp = utcnow()
+    existing_revisions = {
+        (obs_id, rev)
+        for obs_id, rev in db.execute(
+            select(AIComputeRevision.observation_id, AIComputeRevision.revision).where(
+                AIComputeRevision.team_id == team_id,
+                AIComputeRevision.kind == kind,
+            )
+        )
+    }
     def remember(record):
-        exists=db.scalar(select(AIComputeRevision.id).where(AIComputeRevision.observation_id==record.id,
-            AIComputeRevision.revision==record.revision))
-        if exists:return
+        key = (record.id, record.revision)
+        if key in existing_revisions:
+            return
+        existing_revisions.add(key)
         db.add(AIComputeRevision(team_id=team_id,observation_id=record.id,date=record.date,
             kind=record.kind,revision=record.revision,source=record.source,
             values={key:str(getattr(record,key)) if getattr(record,key) is not None else None
@@ -121,7 +132,11 @@ def main() -> None:
     from app.db.session import get_session_factory
 
     with get_session_factory()() as db:
-        team = db.get(Team, args.team_id)
+        try:
+            team_uuid = uuid.UUID(str(args.team_id))
+        except ValueError:
+            raise SystemExit('无效的团队 ID 格式') from None
+        team = db.get(Team, team_uuid)
         if team is None:
             raise SystemExit('团队不存在')
         result = import_workbooks(db, team.id, Path(args.token), Path(args.gpu))

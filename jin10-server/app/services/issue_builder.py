@@ -97,7 +97,13 @@ def _daily_issue(db: Session, user: User, req: GenerateRequest) -> DailyIssue:
     if missing:
         raise IssueBuildError(f"素材不存在或已删除：{', '.join(missing)}")
 
-    asset_ids = set(db.scalars(select(Asset.id).where(Asset.team_id == user.team_id)))
+    referenced_ids = {aid for m in rows.values() for aid in (
+        (m.edits or {}).get("images") if (m.edits or {}).get("images") is not None else original_asset_ids(m)
+    )}
+    asset_ids = (
+        set(db.scalars(select(Asset.id).where(Asset.team_id == user.team_id, Asset.id.in_(referenced_ids))))
+        if referenced_ids else set()
+    )
     # 与正文的固定栏目顺序一致，首页不按推荐分数重新排序。
     ordered_ids = [mid for sid in SectionId for s in req.sections if s.id == sid for mid in s.material_ids]
     cover_ids = ([str(mid) for mid in req.cover_material_ids] if req.cover_material_ids is not None

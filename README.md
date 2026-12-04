@@ -2,7 +2,26 @@
 
 统一工作台部署于 https://plus.example.com/ 。日报选稿位于 `/daily/`，固定快讯位于 `/briefs/`，另有 Plus新鲜事、Plus注解辅助、Skill 库和设置。`/test/` 已退役，不要用测试快照替换生产数据库或存储。
 
-## 本地开发与验证
+## 本地启动、开发与验证
+
+仓库根目录提供跨平台统一工程入口 `plus.py`（自动识别并使用 `jin10-server/.venv`，无需手动切换目录或拼装多终端命令）：
+
+```powershell
+# 1. 环境自检（检查 Python、数据库、存储卷、PDF 渲染器与端口状态）
+python plus.py doctor --sqlite
+
+# 2. 免 Docker 本地快速启动（自动建表 + 初始化团队与管理员 + 协同启动 API 与 Worker）
+$env:PLUS_NEW_PASSWORD="your-strong-password"
+python plus.py bootstrap --sqlite --email admin@plus.local
+python plus.py up --sqlite --reload
+
+# 3. 生产同构本地环境（PostgreSQL + Docker Compose）
+python plus.py init-env
+docker compose up -d
+
+# 4. 统一运行全量质量门禁（Web 语法 + 插件 TypeScript/Vitest/ESLint + 服务端 Pytest）
+python plus.py check
+```
 
 服务端位于 `jin10-server/`，浏览器扩展位于 `jin10-extension/`。Python 依赖见服务端 `pyproject.toml`，配置项见 `app/config.py`，不要提交真实密钥。
 

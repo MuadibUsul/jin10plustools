@@ -9,6 +9,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Header, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from app.config import get_settings
 from app.db.models import Asset, Issue, Material, utcnow
@@ -39,6 +40,7 @@ def pool(
     end = dt.datetime.combine(end_day + dt.timedelta(days=1), dt.time.min, BEIJING).astimezone(dt.UTC)
     rows = db.scalars(
         select(Material)
+        .options(defer(Material.raw_html), defer(Material.content_raw), defer(Material.ai_details))
         .where(
             Material.team_id == user.team_id,
             Material.deleted_at.is_(None),
@@ -47,7 +49,7 @@ def pool(
         )
         .order_by(Material.final_score.desc(), Material.collect_time.desc())
     )
-    return [MaterialOut.model_validate(m) for m in rows]
+    return [MaterialOut.from_deferred_orm(m) for m in rows]
 
 
 @router.patch("/materials/{material_id}", response_model=MaterialOut)

@@ -9,7 +9,8 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select, tuple_
+from sqlalchemy.orm import aliased
 
 from app.db.models import BriefAudit, BriefConfig, BriefIssue, BriefJob, BriefVersion, BriefDataCheck, Role, Team, utcnow
 from app.services.team_settings import update_notes
@@ -89,29 +90,52 @@ def categories(db:DbSession,user:CurrentUser):
 @router.get('/data-status')
 def data_status(db:DbSession,user:CurrentUser,date:date|None=None):
     from app.briefs.policy import expected_date
-    day=date or datetime.now(CHINA).date();items=[]
+    day=date or datetime.now(CHINA).date();items=[];targets={}
     for category,label in CATEGORIES.items():
-        try:target=expected_date(category,day)
+        try:targets[category]=expected_date(category,day)
         except ValueError as exc:
-            items.append({'category':category,'label':label,'status':'blocked','error':str(exc)});continue
-        if category=='oil_etf':
-            # This column publishes the issuer's latest observation. Its actual
-            # source day may precede the calendar target without being a failure.
-            latest=db.scalar(select(BriefDataCheck).join(BriefJob,BriefDataCheck.job_id==BriefJob.id).where(
-                BriefDataCheck.team_id==user.team_id,BriefDataCheck.category==category,
-                BriefJob.team_id==user.team_id,BriefJob.issue_date==day).order_by(
-                BriefDataCheck.created_at.desc()).limit(1))
-            if latest and latest.report.get('current_data_valid'):target=latest.data_date
-        else:
-            latest=db.scalar(select(BriefDataCheck).where(BriefDataCheck.team_id==user.team_id,
-                BriefDataCheck.category==category,BriefDataCheck.data_date==target).order_by(
-                BriefDataCheck.created_at.desc()).limit(1))
-        items.append({'category':category,'label':label,'target_date':target.isoformat(),
+            items.append({'category':category,'label':label,'status':'blocked','error':str(exc)})
+    non_oil_pairs=[(cat,t) for cat,t in targets.items() if cat!='oil_etf']
+    checks_by_cat={}
+    if non_oil_pairs:
+        ranked=(
+            select(
+                BriefDataCheck,
+                func.row_number().over(
+                    partition_by=(BriefDataCheck.category,BriefDataCheck.data_date),
+                    order_by=BriefDataCheck.created_at.desc(),
+                ).label('rn'),
+            )
+            .where(
+                BriefDataCheck.team_id==user.team_id,
+                tuple_(BriefDataCheck.category,BriefDataCheck.data_date).in_(non_oil_pairs),
+            )
+            .subquery()
+        )
+        check_alias=aliased(BriefDataCheck,ranked)
+        for row in db.scalars(select(check_alias).where(ranked.c.rn==1)):
+            checks_by_cat[row.category]=row
+    if 'oil_etf' in targets:
+        oil_latest=db.scalar(select(BriefDataCheck).join(BriefJob,BriefDataCheck.job_id==BriefJob.id).where(
+            BriefDataCheck.team_id==user.team_id,BriefDataCheck.category=='oil_etf',
+            BriefJob.team_id==user.team_id,BriefJob.issue_date==day).order_by(
+            BriefDataCheck.created_at.desc()).limit(1))
+        if oil_latest is not None:
+            checks_by_cat['oil_etf']=oil_latest
+            if oil_latest.report.get('current_data_valid'):targets['oil_etf']=oil_latest.data_date
+    blocked_by_cat={item['category']:item for item in items}
+    ordered_items=[]
+    for category,label in CATEGORIES.items():
+        if category in blocked_by_cat:
+            ordered_items.append(blocked_by_cat[category]);continue
+        target=targets[category]
+        latest=checks_by_cat.get(category)
+        ordered_items.append({'category':category,'label':label,'target_date':target.isoformat(),
             'status':latest.status if latest else 'not_collected',
             'checked_at':latest.created_at.isoformat() if latest else None,
             'report':latest.report if latest else {'target_date':target.isoformat(),'metrics':{},'limitations':[]},
             'manual_only':category in ('token_cost','gpu_rental')})
-    return {'items':items}
+    return {'items':ordered_items}
 
 
 @router.get('/health')

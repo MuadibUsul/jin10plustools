@@ -87,6 +87,12 @@ function renderSkill(item) {
   area.readOnly = !canAdmin;
   area.setAttribute('aria-label', `${item.label} Skill 规范`);
   const counter = node('p', `${item.instructions.length} / 8000`, 'muted');
+  area.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && canAdmin && !area.readOnly) {
+      e.preventDefault();
+      void safe(() => saveSkill(item, area, enabled, buttons));
+    }
+  });
   area.addEventListener('input', () => { counter.textContent = `${area.value.length} / 8000`; });
   card.append(field(canAdmin ? '编辑规范' : '当前规范', area), counter);
   const controls = node('div', undefined, 'toolbar');

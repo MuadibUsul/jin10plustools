@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from app.config import get_settings
 from app.db.models import Material, utcnow
@@ -41,7 +42,9 @@ def changes(
     except (ValueError, binascii.Error):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="无效的同步游标") from None
     return ChangesResponse(
-        items=[MaterialOut.model_validate(m) for m in rows], next_cursor=next_cursor, has_more=has_more
+        items=[MaterialOut.from_deferred_orm(m, include_content_raw=True) for m in rows],
+        next_cursor=next_cursor,
+        has_more=has_more,
     )
 
 
@@ -57,11 +60,12 @@ def list_deleted(db: DbSession, user: CurrentUser) -> list[MaterialOut]:
     """回收站：本团队已删除的素材（最近删除的在前；超过保留期的会被自动清理）"""
     rows = db.scalars(
         select(Material)
+        .options(defer(Material.raw_html), defer(Material.content_raw), defer(Material.ai_details))
         .where(Material.team_id == user.team_id, Material.deleted_at.is_not(None))
         .order_by(Material.deleted_at.desc())
         .limit(500)
     ).all()
-    return [MaterialOut.model_validate(m) for m in rows]
+    return [MaterialOut.from_deferred_orm(m) for m in rows]
 
 
 @router.get("/{material_id}", response_model=MaterialOut)

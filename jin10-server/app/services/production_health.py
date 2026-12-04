@@ -1,7 +1,8 @@
 """Team-scoped production health, independent from API process liveness."""
 import json
 from datetime import datetime,timedelta,date
-from sqlalchemy import select, tuple_
+from sqlalchemy import func, select, tuple_
+from sqlalchemy.orm import aliased
 from app.config import get_settings
 from app.db.models import BriefIssue,BriefVersion,BriefJob,BriefConfig,BriefDataCheck,utcnow
 from app.briefs.policy import AUTO_CATEGORIES,CATEGORIES,CHINA,expected_date
@@ -34,12 +35,26 @@ def production_status(db,team_id,now=None):
     scheduled=bool(config and config.enabled)
     collecting=bool(config and config.data_enabled)
     def aware(value):return value.replace(tzinfo=now.tzinfo) if value.tzinfo is None else value
-    latest_issues: dict[str, BriefIssue] = {}
-    for row in db.scalars(select(BriefIssue).where(
+    ranked_issues = (
+        select(
+            BriefIssue,
+            func.row_number().over(
+                partition_by=BriefIssue.category,
+                order_by=BriefIssue.issue_date.desc(),
+            ).label('rn'),
+        )
+        .where(
             BriefIssue.team_id==team_id,
             BriefIssue.category.in_(AUTO_CATEGORIES),
-            BriefIssue.version>0).order_by(BriefIssue.issue_date.desc())):
-        latest_issues.setdefault(row.category, row)
+            BriefIssue.version>0,
+        )
+        .subquery()
+    )
+    issue_alias = aliased(BriefIssue, ranked_issues)
+    latest_issues: dict[str, BriefIssue] = {
+        row.category: row
+        for row in db.scalars(select(issue_alias).where(ranked_issues.c.rn == 1))
+    }
     version_pairs = [(issue.id, issue.version) for issue in latest_issues.values()]
     versions_by_issue = (
         {v.issue_id: v for v in db.scalars(select(BriefVersion).where(

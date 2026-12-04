@@ -73,7 +73,10 @@ def admin_team(user: User) -> uuid.UUID:
 def lock_credential(db: DbSession, user: CurrentUser):
     team_id = admin_team(user)
     # Lock the parent even if no credential exists yet.
-    db.execute(select(Team.id).where(Team.id == team_id).with_for_update()).scalar_one()
+    stmt = select(Team.id).where(Team.id == team_id)
+    if db.get_bind().dialect.name == 'postgresql':
+        stmt = stmt.with_for_update()
+    db.execute(stmt).scalar_one()
     return db.get(FeedbackMcpCredential, team_id)
 
 

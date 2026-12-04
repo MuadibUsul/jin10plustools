@@ -9,6 +9,7 @@ size cap afterwards.
 from __future__ import annotations
 
 from datetime import date, timedelta
+from functools import lru_cache
 from pathlib import Path
 import math
 import threading
@@ -253,23 +254,35 @@ def _measure(text):
     from matplotlib.textpath import TextPath
     if not text:
         return 0.0
-    return TextPath((0, 0), text, size=NOTE_SIZE, prop=_type(NOTE_SIZE)).get_extents().width
+    tp = TextPath((0, 0), text, size=NOTE_SIZE, prop=_type(NOTE_SIZE))
+    return float(tp.vertices[:, 0].max() - tp.vertices[:, 0].min()) if len(tp.vertices) else 0.0
+
+
+@lru_cache(maxsize=64)
+def _wrap_paragraph_cached(paragraph: str, family_key: tuple[str, ...]) -> tuple[str, ...]:
+    if _measure(paragraph) <= _NOTE_WIDTH_PT:
+        return (paragraph,)
+    lines: list[str] = []
+    rest = paragraph
+    while rest:
+        if _measure(rest) <= _NOTE_WIDTH_PT:
+            lines.append(rest)
+            break
+        lo, hi = 1, len(rest)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _measure(rest[:mid]) <= _NOTE_WIDTH_PT:
+                lo = mid
+            else:
+                hi = mid - 1
+        lines.append(rest[:lo])
+        rest = rest[lo:]
+    return tuple(lines) or (paragraph,)
 
 
 def _wrap_paragraph(paragraph):
-    if _measure(paragraph) <= _NOTE_WIDTH_PT:
-        return [paragraph]
-    lines, buf = [], ''
-    for char in paragraph:
-        trial = buf + char
-        if buf and _measure(trial) > _NOTE_WIDTH_PT:
-            lines.append(buf)
-            buf = char
-        else:
-            buf = trial
-    if buf:
-        lines.append(buf)
-    return lines or [paragraph]
+    _install_fonts()
+    return list(_wrap_paragraph_cached(paragraph, tuple(_FAMILY or ())))
 
 
 def _wrap_notes(notes):

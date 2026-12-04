@@ -6,6 +6,8 @@
 .pool-filter-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
 .pool-filter-buttons button { padding: 7px 10px; border-color: transparent; }
 .pool-filter-buttons button[aria-pressed="true"] { background: #eaf1fe; color: #244f9c; border-color: #d7e3f8; font-weight: 600; }
+.pool-filter-tools { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-left: auto; }
+.pool-search { width: 220px; max-width: 100%; padding: 6px 10px; font-size: 13px; border-radius: 8px; }
 .pool-filters p { margin: 0 4px; font-size: 13px; color: #476382; }
 .pool-filter-empty { grid-column: 1 / -1; }
 :root{--bg:#f5f7fb;--ink:#173153;--muted:#7b8da5;--line:#e2e9f3;--brand:#477ae2;--brand-dark:#3567cd}

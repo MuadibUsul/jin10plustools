@@ -375,17 +375,7 @@ $('#feedback-form').onsubmit = async (event) => {
   if (file) body.append('image', file);
   button.disabled = true; feedbackStatus('正在提交…');
   try {
-    const token = localStorage.getItem('plus.token');
-    const res = await fetch('/api/feedback', { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body });
-    if (!res.ok) {
-      let detail = `提交失败 (${res.status})`;
-      try { const data = await res.json(); if (typeof data.detail === 'string') detail = data.detail; } catch { /* not json */ }
-      if (res.status === 401) {
-        localStorage.removeItem('plus.token');
-        if (!document.querySelector('.login-overlay')) void login(() => location.reload?.());
-      }
-      throw new Error(detail);
-    }
+    await api('/api/feedback', { method: 'POST', body });
     for (const [id, value] of [['#feedback-title-input', title], ['#feedback-content', content]]) {
       const input = $(id);
       if (input.value.trim() === value) input.value = '';
@@ -583,6 +573,12 @@ $('#settings-form').onsubmit = async (event) => {
   } catch (e) { message(e.message, true); toast(e.message, 'error'); }
   finally { setSettingsBusy(false); }
 };
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && (panel in sections) && data?.can_edit && !settingsBusy) {
+    e.preventDefault();
+    $('#settings-form')?.requestSubmit();
+  }
+});
 window.addEventListener('beforeunload', (e) => {
   const feedbackDraft = $('#feedback-title-input').value.trim() || $('#feedback-content').value.trim() || $('#feedback-image').files.length;
   if (dirty || feedbackDraft) { e.preventDefault(); e.returnValue = ''; }

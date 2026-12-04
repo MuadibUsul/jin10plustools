@@ -13,12 +13,13 @@ const SECTIONS = [
   { id: 'charts', label: '精选图表', quota: 1 },
 ];
 const UNSORTED = { id: 'unsorted', label: '待分类', quota: 0 };
+const SECTION_IDS = new Set(SECTIONS.map((s) => s.id));
 const TOKEN_KEY = 'plus.token';
 const REFRESH_MS = 30_000;
 const BOARD_REFRESH_MS = 4_000;
 
 const $ = (sel) => document.querySelector(sel);
-const state = { token: null, me: null, materials: [], picked: new Set(), coverIds: null, coverSaving: false, expanded: new Set(), order: {}, dragId: null, editing: null, editingTitle: null, bulk: null, presence: new Map() };
+const state = { token: null, me: null, memberNames: new Map(), materials: [], picked: new Set(), coverIds: null, coverSaving: false, expanded: new Set(), order: {}, dragId: null, editing: null, editingTitle: null, bulk: null, presence: new Map() };
 const COVER_LIMIT = 12;
 
 // ---------- 通用 ----------
@@ -46,10 +47,10 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-async function api(path, { method = 'GET', json, raw = false, headers: extraHeaders = {} } = {}) {
+async function api(path, { method = 'GET', json, body, raw = false, headers: extraHeaders = {} } = {}) {
   const headers = { ...extraHeaders, Authorization: `Bearer ${state.token}` };
   if (json !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(path, { method, headers, body: json === undefined ? undefined : JSON.stringify(json) });
+  const res = await fetch(path, { method, headers, body: json === undefined ? body : JSON.stringify(json) });
   if (res.status === 401) {
     logout();
     throw new Error('登录已失效，请重新登录');
@@ -86,7 +87,12 @@ async function heartbeat() {
   const mine = state.editing || state.editingTitle || null;
   const others = await api('/api/presence', { method: 'POST', json: { material_id: mine } });
   const next = new Map(others.map((p) => [p.material_id, p.user_name]));
-  const changed = JSON.stringify([...next]) !== JSON.stringify([...state.presence]);
+  let changed = next.size !== state.presence.size;
+  if (!changed) {
+    for (const [k, v] of next) {
+      if (state.presence.get(k) !== v) { changed = true; break; }
+    }
+  }
   state.presence = next;
   // 自己在编辑时不重绘（会打断输入），标记在编辑结束后显示
   if (changed && !state.editing && !state.editingTitle && !state.dragId) render();
@@ -162,19 +168,33 @@ async function openRecycle() {
 }
 
 function collectorNames(ids) {
-  const names = new Map((state.me?.members ?? []).map((u) => [u.id, u.name]));
-  return ids.map((id) => names.get(id) ?? '已停用账号').join('、');
+  return ids.map((id) => state.memberNames.get(id) ?? '已停用账号').join('、');
 }
 function sectionOf(m) {
-  return SECTIONS.some((s) => s.id === m.category) ? m.category : UNSORTED.id;
+  return SECTION_IDS.has(m.category) ? m.category : UNSORTED.id;
+}
+
+function sortSectionList(items, sectionId) {
+  const order = state.order[sectionId];
+  if (!order?.length || items.length <= 1) return items;
+  const rankMap = new Map(order.map((id, idx) => [id, idx]));
+  return items
+    .map((m, i) => ({ m, i, r: rankMap.get(m.id) ?? Infinity }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.m);
 }
 
 /** 栏目内的素材：拖拽排过序的在前（按拖拽顺序），其余按综合分 */
 function sectionItems(sectionId) {
-  const items = state.materials.filter((m) => sectionOf(m) === sectionId);
-  const order = state.order[sectionId] ?? [];
-  const rank = (m) => { const i = order.indexOf(m.id); return i === -1 ? Infinity : i; };
-  return items.map((m, i) => ({ m, i })).sort((a, b) => rank(a.m) - rank(b.m) || a.i - b.i).map((x) => x.m);
+  return sortSectionList(state.materials.filter((m) => sectionOf(m) === sectionId), sectionId);
+}
+
+/** 单次 O(N) 分组并按各栏目顺序排序，避免渲染时重复扫描全量素材 */
+function groupedSections() {
+  const buckets = new Map([...SECTIONS, UNSORTED].map((s) => [s.id, []]));
+  for (const m of state.materials) buckets.get(sectionOf(m)).push(m);
+  for (const [id, list] of buckets) buckets.set(id, sortSectionList(list, id));
+  return buckets;
 }
 // ---------- 团队共享选稿板（已选 + 手动排序，多账号同步） ----------
 
@@ -186,7 +206,29 @@ let poolRequest = 0;
 let poolScope = '';
 let poolReady = false;
 let poolFilter = 'all';
+let poolQuery = '';
+let lastPoolSig = '';
+let lastRefreshAt = 0;
 let issueGenerating = false;
+
+function isFilteredView() {
+  return poolFilter !== 'all' || poolQuery !== '';
+}
+
+function matchesMaterial(material, queryLower = poolQuery.trim().toLowerCase()) {
+  if (poolFilter === 'picked' && !state.picked.has(material.id)) return false;
+  if (poolFilter === 'unpicked' && state.picked.has(material.id)) return false;
+  if (poolFilter === 'unsorted' && sectionOf(material) !== UNSORTED.id) return false;
+  if (queryLower) {
+    const hay = `${eff.title(material)}\n${eff.news(material)}\n${eff.paragraphs(material).join('\n')}\n${(material.tags ?? []).join(' ')}`.toLowerCase();
+    if (!hay.includes(queryLower)) return false;
+  }
+  return true;
+}
+
+function computePoolSig(materials) {
+  return `${boardVersion}|${materials.map((m) => `${m.id}:${m.updated_at}:${m.ai_status}:${m.final_score}:${m.category ?? ''}`).join(',')}`;
+}
 
 function currentScope() {
   return `${$('#day').value}/${$('#days').value}`;
@@ -355,7 +397,10 @@ async function refresh() {
   if (changed) {
     poolScope = scope;
     poolReady = false;
+    lastPoolSig = '';
     boardVersion = -1;
+    poolQuery = '';
+    if ($('#pool-search')) $('#pool-search').value = '';
     state.materials = [];
     state.picked.clear();
     state.coverIds = null;
@@ -377,9 +422,14 @@ async function refresh() {
     if (request !== poolRequest || scope !== currentScope() || !state.token ||
         (!changed && (state.editing || state.editingTitle || state.dragId))) return;
     if (board && !boardPending && mutation === boardMutation && board.version >= boardVersion) adoptBoard(board);
+    const nextSig = computePoolSig(materials);
+    const wasReady = poolReady;
     state.materials = materials;
     poolReady = true;
+    lastRefreshAt = Date.now();
     showPoolStatus('');
+    if (!changed && wasReady && nextSig === lastPoolSig) return;
+    lastPoolSig = nextSig;
     render();
   } catch (error) {
     if (request === poolRequest && scope === currentScope() && state.token) {
@@ -461,15 +511,15 @@ function autoPick() {
 }
 
 
-function pickedBySection() {
+function pickedBySection(bySection = null) {
   return SECTIONS.map((s) => ({
     ...s,
-    items: sectionItems(s.id).filter((m) => state.picked.has(m.id)),
+    items: (bySection ? bySection.get(s.id) : sectionItems(s.id)).filter((m) => state.picked.has(m.id)),
   })).filter((s) => s.items.length);
 }
 
-function coverSelection() {
-  const items = pickedBySection().flatMap((s) => s.items);
+function coverSelection(pickedSections = null) {
+  const items = (pickedSections ?? pickedBySection()).flatMap((s) => s.items);
   const chosen = new Set(state.coverIds ?? [...items].sort((a, b) =>
     b.importance_score - a.importance_score || b.final_score - a.final_score || a.id.localeCompare(b.id)
   ).slice(0, COVER_LIMIT).map((m) => m.id));
@@ -565,16 +615,11 @@ async function uploadImage(file) {
   const source = `upload://${crypto.randomUUID()}/${file.name}`;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
   const id = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
-  const res = await fetch(`/api/assets/${id}`, {
+  await api(`/api/assets/${id}`, {
     method: 'PUT',
-    headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': file.type, 'X-Source-Url': encodeURIComponent(source) },
+    headers: { 'Content-Type': file.type, 'X-Source-Url': encodeURIComponent(source) },
     body: file,
   });
-  if (res.status === 401) {
-    logout();
-    throw new Error('登录已失效，请重新登录');
-  }
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `上传失败（HTTP ${res.status}）`);
   return id;
 }
 
@@ -678,8 +723,16 @@ function renderEditor(m) {
       saveBtn.disabled = false;
     }
   };
-  const saveBtn = el('button', { class: 'primary', onclick: () => save() }, '保存');
-  return el('div', { class: 'editor' },
+  const saveBtn = el('button', { class: 'primary', title: '快捷键 Ctrl+S / Cmd+S', onclick: () => save() }, '保存');
+  return el('div', {
+    class: 'editor',
+    onkeydown: (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void save();
+      }
+    },
+  },
     el('label', {}, '标题', title),
     el('label', {}, '【新闻】', news),
     el('label', {}, '【解读】（每段之间空一行）', interp),
@@ -763,11 +816,11 @@ function renderItem(m, cover) {
       if (!state.bulk || e.target.closest('input, select, button, a')) return;
       toggleBulk(m.id);
     },
-    // 编辑文字时不可拖动，避免选中文字时误触发拖拽
-    draggable: canEdit() && poolFilter === 'all' && !state.bulk && state.editing !== m.id && state.editingTitle !== m.id ? 'true' : 'false',
-    title: canEdit() && poolFilter === 'all' ? '拖动可调整顺序，或拖到其他栏目' : null,
+    // 编辑文字或筛选/搜索时不可拖动，避免选中文字时误触发或打乱完整排序
+    draggable: canEdit() && !isFilteredView() && !state.bulk && state.editing !== m.id && state.editingTitle !== m.id ? 'true' : 'false',
+    title: canEdit() && !isFilteredView() ? '拖动可调整顺序，或拖到其他栏目' : null,
     ondragstart: (e) => {
-      if (!canEdit() || !poolReady || poolFilter !== 'all') { e.preventDefault(); return; }
+      if (!canEdit() || !poolReady || isFilteredView()) { e.preventDefault(); return; }
       state.dragId = m.id;
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('text/plain', m.id);
@@ -841,24 +894,25 @@ function renderItem(m, cover) {
 }
 
 function render() {
-  const coverIds = coverSelection();
+  const bySection = groupedSections();
+  const picked = pickedBySection(bySection);
+  const coverIds = coverSelection(picked);
   const cover = new Set(coverIds);
-  const matches = (material) => {
-    if (poolFilter === 'picked') return state.picked.has(material.id);
-    if (poolFilter === 'unpicked') return !state.picked.has(material.id);
-    if (poolFilter === 'unsorted') return sectionOf(material) === UNSORTED.id;
-    return true;
-  };
+  const q = poolQuery.trim().toLowerCase();
+  const matches = (material) => matchesMaterial(material, q);
+  const visibleItems = [];
+  const filteredView = isFilteredView();
   const groups = [...SECTIONS, UNSORTED].map((s, idx) => {
-    const section = sectionItems(s.id);
+    const section = bySection.get(s.id) ?? [];
     const items = section.filter(matches);
-    if ((s === UNSORTED || poolFilter !== 'all') && !items.length) return null;
-    const count = section.filter((m) => state.picked.has(m.id)).length;
+    visibleItems.push(...items);
+    if ((s === UNSORTED || filteredView) && !items.length) return null;
+    const count = section.reduce((n, m) => n + (state.picked.has(m.id) ? 1 : 0), 0);
     return el('section', {
       class: 'card',
       // 拖到栏目空白处：追加到该栏目末尾
       ondragover: (e) => {
-        if (!state.dragId || s === UNSORTED) return;
+        if (!state.dragId || s === UNSORTED || filteredView) return;
         e.preventDefault();
         clearDropMarks();
         e.currentTarget.classList.add('drop-target');
@@ -868,31 +922,37 @@ function render() {
         e.preventDefault();
         const id = state.dragId;
         clearDropMarks();
-        if (id && s !== UNSORTED) dropMaterial(id, s.id, Infinity).catch(alert);
+        if (id && s !== UNSORTED && !filteredView) dropMaterial(id, s.id, Infinity).catch(alert);
       },
     },
       el('div', { class: 'section-head' },
         el('h2', {}, s === UNSORTED ? null : el('span', { class: 'no' }, String(idx + 1).padStart(2, '0')), s.label),
         state.bulk && items.length
           ? el('button', { class: 'link', onclick: () => markAll(items.map((x) => x.id)) }, items.every((x) => state.bulk.has(x.id))
-            ? (poolFilter === 'all' ? '取消本栏' : '取消可见项') : (poolFilter === 'all' ? '全选本栏' : '全选可见项'))
+            ? (!filteredView ? '取消本栏' : '取消可见项') : (!filteredView ? '全选本栏' : '全选可见项'))
           : s.quota ? el('span', { class: `quota${count >= s.quota ? ' full' : ''}` }, `已选 ${count} / 建议 ${s.quota}`) : null),
       items.length ? el('ul', { class: 'items' }, items.map((m) => renderItem(m, cover))) : el('p', { class: 'empty' }, '暂无素材'));
   });
   const visibleGroups = groups.filter(Boolean);
   $('#sections').replaceChildren(...(poolReady ? visibleGroups.length ? visibleGroups : [
-    el('p', { class: 'empty pool-filter-empty' }, '当前筛选下没有素材，可切回「全部」。'),
+    el('p', { class: 'empty pool-filter-empty' }, q ? '未找到匹配搜索词的素材，可按 Esc 清空搜索。' : '当前筛选下没有素材，可切回「全部」。'),
   ] : []));
   renderBulkBar();
 
-  const picked = pickedBySection();
   const total = picked.reduce((n, s) => n + s.items.length, 0);
   $('#pool-filters').hidden = !poolReady;
-  for (const button of $('#pool-filters').querySelectorAll('button')) {
+  const locked = Boolean(state.bulk || state.editing || state.editingTitle);
+  for (const button of $('#pool-filters').querySelectorAll('button[data-pool-filter]')) {
     button.setAttribute('aria-pressed', String(button.dataset.poolFilter === poolFilter));
-    button.disabled = Boolean(state.bulk || state.editing || state.editingTitle);
+    button.disabled = locked;
   }
-  const visibleCount = state.materials.filter(matches).length;
+  const expandAllBtn = $('#toggle-expand-all');
+  if (expandAllBtn) {
+    const allExpanded = visibleItems.length > 0 && visibleItems.every((m) => state.expanded.has(m.id));
+    expandAllBtn.textContent = allExpanded ? '收起全部' : '展开全部';
+    expandAllBtn.disabled = !visibleItems.length || Boolean(state.bulk);
+  }
+  const visibleCount = visibleItems.length;
   const countText = `显示 ${visibleCount}/${state.materials.length} 条 · 正文已选 ${total} 条`;
   if ($('#pool-filter-count').textContent !== countText) $('#pool-filter-count').textContent = countText;
   $('#pick-summary').textContent = !poolReady ? '请先载入此日期的选稿' : total ? `正文共 ${total} 条，未选素材的栏目仍保留空白页` : '尚未选择素材';
@@ -1057,8 +1117,16 @@ function reportDownloadError(error) {
 
 // ---------- 启动 ----------
 
+function shiftIsoDay(iso, deltaDays) {
+  const [y, m, d] = String(iso || '').split('-').map(Number);
+  if (!y || !m || !d) return beijingToday();
+  const next = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return next.toISOString().slice(0, 10);
+}
+
 async function enterApp() {
   state.me = await api('/api/auth/me');
+  state.memberNames = new Map((state.me?.members ?? []).map((u) => [u.id, u.name]));
   account(state.me);
   $('#login-view').hidden = true;
   $('#app-view').hidden = false;
@@ -1084,12 +1152,56 @@ function wire() {
   });
   $('#refresh').addEventListener('click', () => refresh().catch(alert));
   $('#day').addEventListener('change', () => refresh());
+  $('#day-prev')?.addEventListener('click', () => { $('#day').value = shiftIsoDay($('#day').value, -1); refresh(); });
+  $('#day-next')?.addEventListener('click', () => { $('#day').value = shiftIsoDay($('#day').value, 1); refresh(); });
+  $('#day-today')?.addEventListener('click', () => {
+    const today = beijingToday();
+    if ($('#day').value !== today) { $('#day').value = today; refresh(); }
+  });
   $('#days').addEventListener('change', () => refresh().catch(alert));
   $('#pool-filters').addEventListener('click', (event) => {
     const button = event.target.closest('[data-pool-filter]');
     if (!button || button.disabled || button.dataset.poolFilter === poolFilter) return;
     poolFilter = button.dataset.poolFilter;
     render();
+  });
+  const searchInput = $('#pool-search');
+  searchInput?.addEventListener('input', () => {
+    poolQuery = searchInput.value;
+    render();
+  });
+  searchInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (searchInput.value) {
+        searchInput.value = '';
+        poolQuery = '';
+        render();
+      } else {
+        searchInput.blur();
+      }
+    }
+  });
+  $('#toggle-expand-all')?.addEventListener('click', () => {
+    const q = poolQuery.trim().toLowerCase();
+    const visible = state.materials.filter((m) => matchesMaterial(m, q));
+    if (!visible.length) return;
+    const allExpanded = visible.every((m) => state.expanded.has(m.id));
+    for (const m of visible) {
+      if (allExpanded) state.expanded.delete(m.id);
+      else state.expanded.add(m.id);
+    }
+    render();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && poolReady && $('#preview-view')?.hidden !== false && !$('#recycle')?.open) {
+      const tag = document.activeElement?.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !document.activeElement?.isContentEditable) {
+        e.preventDefault();
+        searchInput?.focus();
+        searchInput?.select();
+      }
+    }
   });
   $('#auto-pick').addEventListener('click', autoPick);
   $('#clear-pick').addEventListener('click', () => {
@@ -1115,8 +1227,14 @@ function wire() {
     const id = state.dragId;
     if (id) deleteMaterial(id).catch(alert);
   });
-  // 定时刷新，看到同事新采集的素材与 AI 分析结果
+  // 定时刷新，看到同事新采集的素材与 AI 分析结果；切回前台超过 15 秒时立即同步
   const idle = () => state.token && !document.hidden && !state.dragId && !state.editing && !state.editingTitle;
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && idle() && !state.bulk && Date.now() - lastRefreshAt > 15_000) {
+      refresh().catch(() => {});
+      heartbeat().catch(() => {});
+    }
+  });
   setInterval(() => { if (idle() && !state.bulk) refresh().catch(() => {}); }, REFRESH_MS);
   setInterval(() => { if (state.token && !document.hidden) heartbeat().catch(() => {}); }, BOARD_REFRESH_MS);
   setInterval(() => { if (state.token && !document.hidden) loadParseAlert().catch(() => {}); }, 5 * 60_000);

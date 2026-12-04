@@ -9,9 +9,10 @@ import uuid
 
 from fastapi import APIRouter, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.orm import defer
 
-from app.db.models import ParseReport, utcnow
+from app.db.models import ParseReport, User, utcnow
 from app.deps import CurrentUser, DbSession
 
 router = APIRouter(prefix="/api", tags=["collab"])
@@ -88,15 +89,26 @@ def report(body: ReportIn, db: DbSession, user: CurrentUser) -> None:
 @router.get("/parse-reports/summary", response_model=ReportSummary)
 def summary(db: DbSession, user: CurrentUser) -> ReportSummary:
     """最近 24 小时的解析异常（选稿页据此提示金十可能改版）"""
+    cutoff = utcnow() - REPORT_WINDOW
+    by_kind = {
+        kind: int(cnt)
+        for kind, cnt in db.execute(
+            select(ParseReport.kind, func.count())
+            .where(ParseReport.team_id == user.team_id, ParseReport.created_at >= cutoff)
+            .group_by(ParseReport.kind)
+        )
+    }
+    total = sum(by_kind.values())
+    if total == 0:
+        return ReportSummary(total=0, by_kind={}, latest=[])
     rows = db.scalars(
         select(ParseReport)
-        .where(ParseReport.team_id == user.team_id, ParseReport.created_at >= utcnow() - REPORT_WINDOW)
+        .options(defer(ParseReport.html))
+        .where(ParseReport.team_id == user.team_id, ParseReport.created_at >= cutoff)
         .order_by(ParseReport.created_at.desc())
+        .limit(20)
     ).all()
-    names = {u.id: u.name for u in user.team.users}
-    by_kind: dict[str, int] = {}
-    for r in rows:
-        by_kind[r.kind] = by_kind.get(r.kind, 0) + 1
+    names = {uid: uname for uid, uname in db.execute(select(User.id, User.name).where(User.team_id == user.team_id))}
     latest = [
         ReportOut(
             kind=r.kind,
@@ -106,6 +118,6 @@ def summary(db: DbSession, user: CurrentUser) -> ReportSummary:
             user_name=names.get(r.user_id) if r.user_id else None,
             created_at=r.created_at,
         )
-        for r in rows[:20]
+        for r in rows
     ]
-    return ReportSummary(total=len(rows), by_kind=by_kind, latest=latest)
+    return ReportSummary(total=total, by_kind=by_kind, latest=latest)

@@ -113,6 +113,8 @@ class MaterialIn(BaseModel):
 class MaterialOut(MaterialIn):
     model_config = ConfigDict(from_attributes=True)
 
+    content_raw: str = Field(default="", max_length=50_000)
+    raw_html: str = Field(default="", max_length=100_000)
     team_id: uuid.UUID
     category: str | None
     importance_score: int
@@ -129,6 +131,15 @@ class MaterialOut(MaterialIn):
     collected_by: list[str]
     updated_at: dt.datetime
     schema_version: int
+
+    @classmethod
+    def from_deferred_orm(cls, material: Any, *, include_content_raw: bool = False) -> MaterialOut:
+        """Validate a Material ORM row with deferred large text columns without triggering lazy SQL loads."""
+        data = {k: v for k, v in material.__dict__.items() if not k.startswith("_")}
+        data["raw_html"] = ""
+        if not include_content_raw:
+            data["content_raw"] = ""
+        return cls.model_validate(data)
 
 
 SyncOutcome = Literal["created", "merged", "unchanged", "deleted"]

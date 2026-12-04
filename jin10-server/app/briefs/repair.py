@@ -3,9 +3,10 @@ from datetime import date, timedelta
 import hashlib
 import json
 from pathlib import Path
-from sqlalchemy import select,or_
-from app.db.models import BriefDataPoint, BriefSourceSnapshot,BriefJob
-from .data_reliability import extract,save_points
+from sqlalchemy import func, select, or_
+from sqlalchemy.orm import aliased
+from app.db.models import BriefDataPoint, BriefSourceSnapshot, BriefJob
+from .data_reliability import extract, save_points
 
 FILES={'volume':('plot-data.json','volume-collected.json'),'turnover':('source.json','turnover-collected.json'),
        'valuation':('erp-plot-data.json','buffett-plot-data.json','pe-published-history.json','all-a-history.json'),
@@ -135,11 +136,27 @@ def restore_working_history(db,team_id,category,state):
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     count = 0
-    rows = list(db.scalars(select(BriefDataPoint).where(
-        BriefDataPoint.team_id == team_id,
-        BriefDataPoint.category == category,
-        BriefDataPoint.quality_status == 'accepted',
-    ).order_by(BriefDataPoint.collected_at.desc(), BriefDataPoint.revision.desc())))
+    ranked_points = (
+        select(
+            BriefDataPoint,
+            func.row_number().over(
+                partition_by=(BriefDataPoint.series, BriefDataPoint.method, BriefDataPoint.data_date),
+                order_by=(BriefDataPoint.collected_at.desc(), BriefDataPoint.revision.desc()),
+            ).label('rn'),
+        )
+        .where(
+            BriefDataPoint.team_id == team_id,
+            BriefDataPoint.category == category,
+            BriefDataPoint.quality_status == 'accepted',
+        )
+        .subquery()
+    )
+    point_alias = aliased(BriefDataPoint, ranked_points)
+    rows = list(db.scalars(
+        select(point_alias)
+        .where(ranked_points.c.rn == 1)
+        .order_by(point_alias.collected_at.desc(), point_alias.revision.desc())
+    ))
     for series,(filename,method) in specs.get(category,{}).items():
         chosen={}
         for row in rows:

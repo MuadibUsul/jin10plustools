@@ -35,7 +35,10 @@
       <div class="daily-heading"><p class="eyebrow">DAILY REPORT</p><h1>日报选稿</h1><p class="muted">团队协作选稿，核对后生成日报。</p></div>
       <div class="daily-toolbar">
         <div class="controls">
+          <button type="button" id="day-prev" title="前一天">‹</button>
           <label>日期 <input id="day" type="date" /></label>
+          <button type="button" id="day-next" title="后一天">›</button>
+          <button type="button" id="day-today">今天</button>
           <label>范围
             <select id="days">
               <option value="1">当天</option>
@@ -65,7 +68,11 @@
               <button type="button" data-pool-filter="unpicked" aria-pressed="false">未选</button>
               <button type="button" data-pool-filter="unsorted" aria-pressed="false">待分类</button>
             </div>
-            <p id="pool-filter-count" role="status"></p>
+            <div class="pool-filter-tools">
+              <input id="pool-search" class="pool-search" type="search" placeholder="搜索标题、正文或标签 ( / )" aria-label="搜索素材" />
+              <button type="button" id="toggle-expand-all" class="link">展开全部</button>
+              <p id="pool-filter-count" role="status"></p>
+            </div>
           </div>
           <div id="sections" class="sections"></div>
         </div>

@@ -25,8 +25,21 @@ function render(data) {
   if (job.error) paragraph(history, job.error, 'error');
   const sources = section('数据从哪里来');
   for (const source of info.sources || []) {
-    const row = node('p'), link = node('a', source.label); link.href = source.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
-    row.append(link, node('small', source.url)); sources.append(row);
+    const row = node('p');
+    let href = null;
+    if (source?.url) {
+      try {
+        const parsed = new URL(String(source.url).trim(), location?.origin || 'https://plus.example.com');
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') href = parsed.href;
+      } catch { /* ignore invalid URL */ }
+    }
+    if (href) {
+      const link = node('a', source.label || href); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      row.append(link, node('small', source.url));
+    } else {
+      row.append(node('span', source?.label || '内部记录'), ...(source?.url ? [node('small', source.url)] : []));
+    }
+    sources.append(row);
   }
   if (!info.sources?.length) paragraph(sources, '本次尚未保存可展示的来源记录。', 'muted');
   if (info.fetched_at) paragraph(sources, `本程序抓取时间：${displayTime(info.fetched_at)}`);

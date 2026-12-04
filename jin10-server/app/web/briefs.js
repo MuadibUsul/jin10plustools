@@ -11,6 +11,11 @@ const pendingCategories = new Set();
 const computeCategories = new Set(['token_cost', 'gpu_rental']);
 let manualCategory = null, manualBusy = false;
 const active = (job) => ['queued', 'running', 'waiting'].includes(job?.status);
+const computeVersionSig = (v) => v ? `${v.number}|${v.title}|${v.dynamic_body}|${v.fixed_notes || ''}|${v.valid}|${v.data_date}|${(v.warnings || []).join('|')}|${v.data_reliability?.publication_digest || ''}` : '';
+const computeJobSig = (j) => j ? `${j.id}|${j.status}|${j.attempts}|${j.error || ''}|${j.next_attempt_at || ''}|${j.progress?.step || 0}|${j.updated_at || ''}` : '';
+const computeIssueSig = (item) => item ? `${item.id}|${item.version}|${item.confirmed_version || 0}|${computeVersionSig(item.versions?.[0])}|${computeJobSig(item.jobs?.[0])}` : '';
+const computeDataSig = (d) => d ? `${d.status}|${d.target_date}|${d.report?.current_data_valid}|${d.report?.publication_digest || ''}|${d.report?.publication_digest_version || 1}` : '';
+const computeItemsSig = (list) => (list || []).map(computeIssueSig).join(';;');
 const processSteps = ['准备任务', '正在取数', '正在制图', '整理文案', '保存稿件', '生成完成'];
 const channelNames = { volume: '成交额', turnover: '换手率', valuation: '估值', liquidity: '流动性', oil_etf: '原油ETF', us_barometer: '美股晴雨表', us_structure: '美股结构', token_cost: 'AI算力CPI', gpu_rental: 'AI景气度指标' };
 const terminalSeen = new Map(), terminalPending = new Set();
@@ -47,7 +52,7 @@ async function refresh() {
   const isCurrent = () => request === refreshRequest && day === $('#day').value;
   const data = await api(`/api/briefs/issues?date=${day}`);
   if (!isCurrent()) return;
-  const checkSources = dataStatusDay !== day || Date.now() - dataStatusAt > 60000 || JSON.stringify(data.items) !== JSON.stringify(items);
+  const checkSources = dataStatusDay !== day || Date.now() - dataStatusAt > 60000 || computeItemsSig(data.items) !== computeItemsSig(items);
   if (dataStatusDay !== day) dataStates = [];
   items = data.items; renderCards();
   if (selected && !dirty && !actionBusy) {
@@ -115,7 +120,7 @@ function renderCards() {
     process.setAttribute('aria-label', `${category.label}生成过程：${busy ? '正在执行或等待' : labels[job?.status] || '暂无任务'}`);
     const body = card.querySelector('.brief-card-body');
     const dataState = dataStates.find((x) => x.category === category.id);
-    const signature = JSON.stringify([item, dataState, pendingCategories.has(category.id)]);
+    const signature = `${computeIssueSig(item)}@@${computeDataSig(dataState)}@@${pendingCategories.has(category.id)}`;
     if (body.dataset.signature === signature) continue;
     body.dataset.signature = signature; body.replaceChildren();
     const state = version ? needsReview ? '待核对' : '已确认' : '暂无稿件';
@@ -444,14 +449,35 @@ async function act(path, json) {
   }
 }
 $('#refresh').onclick = () => safe(refresh);
-$('#day').onchange = () => safe(async () => {
-  if (dirty && !confirm('放弃未保存的修改？')) { $('#day').value = selected.issue_date; return; }
+function shiftIsoDay(iso, delta) {
+  const [y, m, d] = String(iso || today()).split('-').map(Number);
+  const next = new Date(Date.UTC(y, m - 1, d + delta));
+  return next.toISOString().slice(0, 10);
+}
+function syncDayNav() {
+  const maxDay = today();
+  $('#day').max = maxDay;
+  if ($('#day-next')) $('#day-next').disabled = $('#day').value >= maxDay;
+  if ($('#day-today')) $('#day-today').disabled = $('#day').value === maxDay;
+}
+syncDayNav();
+async function applyDayChange(nextDay) {
+  if (dirty && !confirm('放弃未保存的修改？')) { $('#day').value = selected.issue_date; syncDayNav(); return; }
+  $('#day').value = nextDay;
+  syncDayNav();
   hideDetail();
   items = [];
   dataStates = [];
   renderCards();
   await refresh();
+}
+$('#day').onchange = () => safe(() => applyDayChange($('#day').value));
+if ($('#day-prev')) $('#day-prev').onclick = () => safe(() => applyDayChange(shiftIsoDay($('#day').value, -1)));
+if ($('#day-next')) $('#day-next').onclick = () => safe(() => {
+  const next = shiftIsoDay($('#day').value, 1);
+  if (next <= today()) return applyDayChange(next);
 });
+if ($('#day-today')) $('#day-today').onclick = () => safe(() => applyDayChange(today()));
 $('#version').onchange = () => safe(async () => { if (dirty && !confirm('放弃未保存的修改？')) { $('#version').value = current.number; return; } await showVersion(); });
 $('#title').oninput = $('#body').oninput = $('#fixed').oninput = () => { dirty = true; updateDetailControls(); };
 $('#close-detail').onclick = () => { if (actionBusy || (dirty && !confirm('放弃未保存的修改？'))) return; hideDetail(); };
@@ -474,6 +500,12 @@ for (const [id, action] of [['rerender', 'render'], ['refetch', 'refresh']]) $(`
   try { await runJob(category, action, { issueDate, expectedVersion }); }
   catch (error) { status.className = 'error'; status.textContent = error.message; }
 };
+detailDialog?.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    if (!$('#save').disabled) $('#save').click();
+  }
+});
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 await safe(async () => { me = await login(); config = await api('/api/briefs/categories'); await refresh(); });
 setInterval(() => { if (me && !document.hidden && !dirty) safe(refresh); }, 30000);

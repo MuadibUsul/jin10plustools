@@ -1,10 +1,14 @@
+let BEIJING_DAY_FMT = null;
+let BEIJING_TIME_FMT = null;
 export const $ = (selector) => document.querySelector(selector);
 export function beijingToday() {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  BEIJING_DAY_FMT ??= new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
+  return BEIJING_DAY_FMT.format(new Date());
 }
 export function copyDate(value) { return String(value || '').replace(/(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?/g, (_, y, m, d, h, min) => `${y}年${Number(m)}月${Number(d)}日${h === undefined ? '' : ` ${Number(h)}:${min}`}`); }
 export function displayTime(value) {
-  const parts = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`));
+  BEIJING_TIME_FMT ??= new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', hourCycle: 'h23' });
+  const parts = BEIJING_TIME_FMT.formatToParts(new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`));
   const p = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
   return `${p.year}年${p.month}月${p.day}日 ${Number(p.hour)}:${p.minute}`;
 }
@@ -22,7 +26,7 @@ export function toast(text, type = 'success') {
   setTimeout(() => { item.classList.remove('show'); setTimeout(() => item.remove(), 220); }, 2800);
 }
 let activeLogin = null;
-export async function api(path, { method = 'GET', json, raw = false, headers: extraHeaders = {} } = {}) {
+export async function api(path, { method = 'GET', json, body, raw = false, headers: extraHeaders = {} } = {}) {
   if (method === 'POST' && path === '/api/briefs/jobs') {
     // Notify every local tab before generation is submitted, including a tab still loading a player.
     localStorage.setItem('plus.live.stop', crypto.randomUUID());
@@ -31,7 +35,8 @@ export async function api(path, { method = 'GET', json, raw = false, headers: ex
   const token = localStorage.getItem('plus.token');
   const headers = { ...extraHeaders, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
   if (json !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(path, { method, headers, body: json === undefined ? undefined : JSON.stringify(json) });
+  const payload = json !== undefined ? JSON.stringify(json) : body;
+  const res = await fetch(path, { method, headers, body: payload });
   if (!res.ok) {
     let detail = `请求失败 (${res.status})`;
     try { const data = await res.json(); if (typeof data.detail === 'string') detail = data.detail; } catch { /* not json */ }
@@ -41,9 +46,12 @@ export async function api(path, { method = 'GET', json, raw = false, headers: ex
         void login(() => location.reload?.());
       }
     }
-    throw new Error(detail);
+    const err = new Error(detail);
+    err.status = res.status;
+    throw err;
   }
-  return raw ? res : res.json();
+  if (raw) return res;
+  return res.status === 204 ? null : res.json();
 }
 export async function login(onAuthenticated) {
   if (!activeLogin) {

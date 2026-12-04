@@ -8,7 +8,7 @@ from datetime import date,datetime
 from pathlib import Path
 from urllib.parse import urlparse
 from .sources import save
-from .trading_calendar import calendars
+from .trading_calendar import _compiled_sets, calendars
 
 DOMAINS = {
     'xshg': ('sse.com.cn', 'szse.cn'),
@@ -63,7 +63,7 @@ def main():
     bundle=json.loads(a.bundle.read_text(encoding='utf-8'));market,updated=validate_bundle(bundle,a.evidence.read_bytes(),calendars())
     if a.apply:
         target=Path(__file__).parent/'calendars/sessions.json';all_calendars=dict(calendars());all_calendars[market]=updated
-        save(target,all_calendars);calendars.cache_clear()
+        save(target,all_calendars);calendars.cache_clear();_compiled_sets.cache_clear()
     print(json.dumps({'applied':a.apply,'market':market,'verified_through':updated['end']},ensure_ascii=False))
 
 if __name__=='__main__':main()

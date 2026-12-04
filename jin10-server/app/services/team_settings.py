@@ -67,7 +67,10 @@ def migrate_tokens(db):
     from sqlalchemy import select
     from app.db.models import Team
     migrated=0;unreadable=0
-    for team in db.scalars(select(Team).with_for_update()):
+    stmt = select(Team)
+    if db.get_bind().dialect.name == 'postgresql':
+        stmt = stmt.with_for_update()
+    for team in db.scalars(stmt):
         ai={name:dict(value) for name,value in (team.settings or {}).get('ai',{}).items()}
         changed=False
         for value in ai.values():

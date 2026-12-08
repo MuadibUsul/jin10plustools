@@ -1,6 +1,6 @@
 """Team-scoped production health, independent from API process liveness."""
 import json
-from datetime import datetime,timedelta,date
+from datetime import datetime,timedelta,date,time as clock_time
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import aliased
 from app.config import get_settings
@@ -26,13 +26,22 @@ def production_status(db,team_id,now=None):
         worker=json.loads(path.read_text(encoding='utf-8'))
         stamp=datetime.fromisoformat(worker['at']);worker['ready']=timedelta(0)<=now-stamp<timedelta(seconds=150)
     except (OSError,ValueError,KeyError,TypeError):worker={'ready':False,'state':'unknown'}
-    if not worker['ready']:alerts.append({'code':'worker_heartbeat','message':'快讯处理进程心跳异常，请检查队列'})
+    local_time=local.time().replace(tzinfo=None)
+    worker_window=local.weekday()<5 and (
+        clock_time(8)<=local_time<clock_time(10)
+        or clock_time(22)<=local_time<clock_time(23,30)
+    )
+    has_pending_worker_jobs=db.scalar(select(BriefJob.id).where(
+        BriefJob.team_id==team_id,
+        BriefJob.status.in_(['queued','waiting','running']),
+    ).limit(1)) is not None
+    if not worker['ready'] and worker_window and has_pending_worker_jobs:
+        alerts.append({'code':'worker_heartbeat','message':'后台任务正在等待处理；请检查队列与 Worker'})
     if worker.get('draining'):alerts.append({'code':'worker_draining','message':'快讯队列处于部署维护状态；若发布已结束，请检查部署记录'})
     if (get_settings().storage_dir/'.brief-deployment-failure.json').exists():
         alerts.append({'code':'deployment_failed','message':'最近一次PLUS发布未完成，请检查部署失败记录和处理进程'})
     items=[]
     config=db.get(BriefConfig,team_id)
-    scheduled=bool(config and config.enabled)
     collecting=bool(config and config.data_enabled)
     def aware(value):return value.replace(tzinfo=now.tzinfo) if value.tzinfo is None else value
     ranked_issues = (
@@ -76,7 +85,7 @@ def production_status(db,team_id,now=None):
             alerts.append({'code':'calendar','category':category,'message':str(exc)});continue
         fresh=actual==target or (category=='liquidity' and actual==local.date().isoformat())
         item={'category':category,'data_date':actual,'target_date':target,'status':'current' if fresh else 'awaiting_source'}
-        item['schedule_enabled']=scheduled
+        item['schedule_enabled']=False
         if category=='oil_etf':
             query=select(BriefDataCheck).where(BriefDataCheck.team_id==team_id,BriefDataCheck.category==category)
             attempt=db.scalar(query.order_by(BriefDataCheck.created_at.desc()).limit(1))
@@ -90,8 +99,6 @@ def production_status(db,team_id,now=None):
                 alerts.append({'code':'source_verification_stale','category':category,'message':'原油发行方最近成功核查超过26小时或尚无可验证记录；请检查抓取任务'})
             elif (scheduled or collecting) and recent and item['last_attempt_ok'] is False and now-aware(checked.created_at)>timedelta(hours=2):
                 alerts.append({'code':'source_check_failed','category':category,'message':'原油发行方最新核查失败，已保留最近可用数据；请检查取数任务'})
-        if scheduled and local.hour>=10 and item['status']=='awaiting_source':
-            alerts.append({'code':'missing_daily_product','category':category,'message':CATEGORIES[category]+'尚无目标数据日的完整成稿'})
         pending=pending_by_cat.get(category)
         if pending:
             pending_time=pending.updated_at if pending.status=='running' else pending.next_attempt_at

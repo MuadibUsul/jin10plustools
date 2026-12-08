@@ -72,7 +72,7 @@ def output(db, team, user):
     ai = {name: {key: value for key, value in provider(team, name).items() if key != 'key'}
           for name in ('jev', 'deepseek', 'chat2api', 'openai')}
     return {'revision': saved.get('settings_revision', 0), 'can_edit': user.role != Role.VIEWER,
-            'can_admin': user.role == Role.ADMIN, 'schedule_enabled': bool(config and config.enabled),
+            'can_admin': user.role == Role.ADMIN, 'schedule_enabled': False,
             'data_collection_enabled':bool(config and config.data_enabled),
             'categories': [{'id': key, 'label': label, 'notes': (config.notes or {}).get(key, default_notes(key)) if config else default_notes(key)}
                            for key, label in CATEGORIES.items()],
@@ -90,11 +90,13 @@ def read(db: DbSession, user: CurrentUser):
 
 @router.put('')
 def update(body: Update, db: DbSession, user: Editor):
+    if body.schedule_enabled is True:
+        raise HTTPException(422, '固定快讯已改为手动触发，不能启用定时生产')
     if user.role != Role.ADMIN:
         if body.editorial_mode is not None or body.adopt_current_style:
             raise HTTPException(403,'仅管理员可切换团队正文方式或采用风格版本')
         if body.schedule_enabled is not None or body.data_collection_enabled is not None:
-            raise HTTPException(403, '仅管理员可修改排期')
+            raise HTTPException(403, '仅管理员可修改后台数据采集设置')
         for change in (body.ai or {}).values():
             if change.key is not None or change.use_server_key or change.enabled is not None:
                 raise HTTPException(403, '仅管理员可修改 AI Key 或启用状态')
@@ -111,7 +113,7 @@ def update(body: Update, db: DbSession, user: Editor):
         if config is None:
             config = BriefConfig(team_id=team.id, notes={})
             db.add(config)
-        if body.schedule_enabled is not None:config.enabled = body.schedule_enabled
+        config.enabled = False
         if body.data_collection_enabled is not None:config.data_enabled=body.data_collection_enabled
         config.updated_at = utcnow()
     saved = dict(team.settings or {})

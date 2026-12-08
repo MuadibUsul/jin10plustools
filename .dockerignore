@@ -11,6 +11,8 @@
 **/.env
 .env
 /out
+/outputs
+/workflows
 jin10-server/out
 /data
 jin10-server/data

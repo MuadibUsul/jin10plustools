@@ -1,0 +1,44 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "extension": {
+      "root": "jin10-extension",
+      "framework": "vite",
+      "buildCommand": "npm run build && npm run package:extension",
+      "outputDirectory": "dist"
+    },
+    "server": {
+      "root": ".",
+      "runtime": "container",
+      "entrypoint": "jin10-server/Dockerfile"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/plus-research-extension.zip",
+      "destination": { "service": "extension" }
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": { "service": "server" }
+    },
+    {
+      "source": "/(.*)",
+      "destination": { "service": "server" }
+    }
+  ],
+  "daemons": {
+    "worker": {
+      "root": ".",
+      "entrypoint": "jin10-server/Dockerfile",
+      "command": ["python", "-m", "app.vercel_worker"],
+      "resources": { "requests": { "memory": "1Gi" } },
+      "instances": { "sin1": 0 },
+      "terminationGracePeriodSeconds": 0
+    }
+  },
+  "crons": [
+    { "path": "/api/internal/worker-schedule/start", "schedule": "0 0 * * 1-5" },
+    { "path": "/api/internal/worker-schedule/start", "schedule": "0 14 * * 1-5" }
+  ]
+}

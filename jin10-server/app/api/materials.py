@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import binascii
+import logging
 import uuid
 from typing import Annotated
 
@@ -16,6 +17,24 @@ from app.schemas import ChangesResponse, MaterialOut, SyncPushRequest, SyncPushR
 from app.services import material_sync
 
 router = APIRouter(prefix="/api/materials", tags=["materials"])
+log = logging.getLogger('plus.materials-api')
+
+
+def _wake_ai_worker_if_needed(db, user) -> None:
+    if not get_settings().external_worker_mode:
+        return
+    pending = db.scalar(select(Material.id).where(
+        Material.team_id == user.team_id,
+        Material.ai_status == 'pending',
+        Material.deleted_at.is_(None),
+    ).limit(1))
+    if not pending:
+        return
+    try:
+        from app.api.worker_schedule import wake_worker_if_allowed
+        wake_worker_if_allowed()
+    except RuntimeError:
+        log.exception('AI materials are queued but the Vercel Daemon could not be woken')
 
 
 @router.post("/sync", response_model=SyncPushResponse)
@@ -26,6 +45,7 @@ def push(body: SyncPushRequest, db: DbSession, user: Editor) -> SyncPushResponse
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail=f"单次最多同步 {limit} 条")
     results = material_sync.push(db, user, body.materials)
     db.commit()
+    _wake_ai_worker_if_needed(db, user)
     return SyncPushResponse(results=results)
 
 
@@ -37,6 +57,9 @@ def changes(
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
 ) -> ChangesResponse:
     """增量拉取团队素材变更（含删除），用返回的 next_cursor 继续"""
+    # Older extension builds request 200 rows; clamp instead of breaking them.
+    # This keeps JSON responses bounded by Vercel's function response limit.
+    limit = min(limit, 10)
     try:
         rows, next_cursor, has_more = material_sync.changes(db, user.team_id, cursor, limit)
     except (ValueError, binascii.Error):
@@ -131,4 +154,5 @@ def reanalyze(material_id: uuid.UUID, db: DbSession, user: Editor) -> MaterialOu
     material.analyze_requested = True
     material.updated_at = utcnow()
     db.commit()
+    _wake_ai_worker_if_needed(db, user)
     return MaterialOut.model_validate(material)

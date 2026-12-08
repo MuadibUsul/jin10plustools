@@ -81,7 +81,7 @@ async function refresh() {
   }
   const messages = (health.value?.alerts || []).map(alert => alert.message);
   if (status.status === 'rejected') messages.push('暂时无法检查来源状态，已保存稿件仍可查看。');
-  if (health.status === 'rejected') messages.push('暂时无法检查自动生产状态。');
+  if (health.status === 'rejected') messages.push('暂时无法检查后台处理状态。');
   const banner = $('#production-health');
   banner.textContent = messages.join('；'); banner.hidden = !messages.length;
 }

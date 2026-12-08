@@ -4,11 +4,11 @@ import json
 from sqlalchemy import select
 import pytest
 
-from app.briefs.policy import AUTO_CATEGORIES, CATEGORIES,CHINA,first_run,previous_weekday,expected_date,production_window,next_slot
+from app.briefs.policy import CATEGORIES,CHINA,first_run,previous_weekday,expected_date,production_window,next_slot
 from app.briefs.service import ensure_issue,append_version,root_for,version_out,artifact_path
 from app.briefs.ai_compute_charts import token_chart
 from app.briefs.delivery import default_notes
-from app.briefs.worker import schedule,claim
+from app.briefs.worker import schedule
 from app.briefs.central_bank import parse_article
 from app.db.models import BriefConfig,BriefIssue,BriefJob,BriefVersion
 from tests.conftest import login
@@ -53,8 +53,9 @@ def test_config_editor_viewer_roles(client):
     viewer=login(client,'viewer@plus.test');editor=login(client,'editor@plus.test');admin=login(client,'admin@plus.test')
     assert client.put('/api/briefs/config',json={'enabled':True},headers=viewer).status_code==403
     assert client.put('/api/briefs/config',json={'enabled':True},headers=editor).status_code==403
-    assert client.put('/api/briefs/config',json={'enabled':True},headers=admin).status_code==200
-    assert client.get('/api/briefs/categories',headers=admin).json()['schedule_enabled']
+    assert client.put('/api/briefs/config',json={'enabled':True},headers=admin).status_code==422
+    assert client.put('/api/briefs/config',json={'enabled':False},headers=admin).status_code==200
+    assert not client.get('/api/briefs/categories',headers=admin).json()['schedule_enabled']
 
 
 def test_draft_team_isolation_confirmation_and_viewer_files(client,db_factory,seed):
@@ -143,23 +144,15 @@ def test_duplicate_job_clicks_share_one_active_job(client):
     assert client.get('/api/briefs/issues?date=2026-10-15',headers=headers).json()['items']
 
 
-def test_disabled_schedule_and_late_jobs(db_factory,seed,monkeypatch):
+def test_fixed_briefs_are_manual_even_if_legacy_schedule_flag_is_enabled(db_factory,seed,monkeypatch):
     now=datetime(2026,10,15,8,10,tzinfo=CHINA)
-    # Queue timestamps come from this clock; freezing it keeps the later claim below
-    # deterministic instead of depending on when the suite runs.
     monkeypatch.setattr('app.db.models.utcnow',lambda:now.astimezone(timezone.utc))
     assert schedule(db_factory,now)==0
     with db_factory() as db:
         db.add(BriefConfig(team_id=seed['editor'].team_id,enabled=True));db.commit()
-    schedule(db_factory,now);schedule(db_factory,now)
+    assert schedule(db_factory,now)==0
     with db_factory() as db:
-        jobs=db.scalars(select(BriefJob)).all()
-        assert len(jobs)==sum(1 for category in AUTO_CATEGORIES if first_run(category)<=time(8,10))
-        liquidity_job=next(job for job in jobs if job.category=='liquidity')
-    assert claim(db_factory,now)==liquidity_job.id
-    # A later publication day exercises the expired-window branch.
-    assert claim(db_factory,datetime(2026,10,16,10,0,tzinfo=CHINA)) is None
-    with db_factory() as db:assert db.scalars(select(BriefJob).where(BriefJob.status=='skipped')).first().active_key is None
+        assert not db.scalars(select(BriefJob)).all()
 
 
 def test_pbc_table_extracts_exact_fields_and_checks_source_day():
@@ -243,7 +236,7 @@ def test_viewer_sees_the_confirmed_older_version(client,db_factory,seed):
     assert client.get(f'/api/briefs/issues/{id}/files/1/test.png',headers=viewer).status_code==200
 
 
-def test_schedule_skips_a_category_that_already_has_a_version(db_factory,seed,monkeypatch):
+def test_legacy_schedule_never_queues_even_when_a_category_has_no_version(db_factory,seed,monkeypatch):
     now=datetime(2026,10,15,8,10,tzinfo=CHINA)
     monkeypatch.setattr('app.db.models.utcnow',lambda:now.astimezone(timezone.utc))
     with db_factory() as db:

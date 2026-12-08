@@ -194,7 +194,7 @@ def turnover(day,out,state,refresh=False):
     command=[sys.executable,str(engine/'run.py'),'--expected-date',day,'--input',str(out/'turnover-merged.json'),
              '--data-dir',str(out/'turnover-state'),'--config',str(out/'turnover-config.json'),'--no-ai']
     result=subprocess.run(command,capture_output=True,text=True,encoding='utf-8',timeout=150)
-    (out/'engine.log').write_text((result.stdout+'\n'+result.stderr)[-32000:],encoding='utf-8')
+    (out/'engine.log').write_text(((result.stdout or '')+'\n'+(result.stderr or ''))[-32000:],encoding='utf-8')
     if result.returncode:raise ValueError('换手率来源未更新、访问受限或制图失败；详情见任务原始日志')
     record(out,3,'换手率曲线与日期校验完成，正在整理图文')
     manifest=next((out/'turnover-state/replays').glob('*/manifest.json'));data=read(manifest)
@@ -336,12 +336,18 @@ def oil_etf(day,out,state,refresh=False):
         label='名义敞口估算' if f['ticker']=='USO' else '期货持仓'
         part=f"{'WTI' if f['ticker']=='USO' else 'Brent'}（{f['ticker']}）{label}约{value:.2f}万桶"
         if mixed:part=f"{f['data_date']}，"+part
+        if f['ticker']=='USO' and f['change_barrels'] is None:
+            part+=f"，其中期货持仓{Decimal(f['futures_barrels'])/10000:.2f}万桶"
         if f['change_barrels'] is not None:
             change=Decimal(f['change_barrels'])/10000
             part+=f"，期货持仓较{f['previous_date']}{'增加' if change>0 else '减少' if change<0 else '持平'}"+(f'{abs(change):.2f}万桶' if change else '')
         return part
-    title='【原油ETF】美布两油ETF持仓数据更新'
+    missing_comparison=[fund['ticker'] for fund in funds if fund['change_barrels'] is None]
+    title=('【原油ETF】美布两油持仓更新，日变动待核验' if len(missing_comparison)==2
+           else '【原油ETF】美布两油ETF持仓数据更新')
     body=('' if mixed else f'{day}，')+'；'.join(phrase(f) for f in funds)+'。'
+    if missing_comparison:
+        body+='未取得'+('、'.join(missing_comparison))+'前一有效交易日可核验的期货持仓，本期不判断其单日增减。'
     if not mixed:
         resolved_previous_source=previous_sources.get(previous) or (history.get(previous,{}) if previous else {})
     else:

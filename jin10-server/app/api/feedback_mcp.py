@@ -85,8 +85,12 @@ def call_tool(db, team_id, name, arguments):
     if name == 'feedback_read_image':
         row = db.scalar(select(Feedback).where(*match))
         path = image_file(row)
+        from app.services.storage import read_bytes
+        content = read_bytes(path)
+        if content is None:
+            raise ValueError('Feedback image is missing')
         return [{'type': 'image', 'mimeType': row.image_mime,
-                 'data': base64.b64encode(path.read_bytes()).decode('ascii')}]
+                 'data': base64.b64encode(content).decode('ascii')}]
     if name == 'feedback_claim':
         claim = uuid.uuid4()
         expires = now + LEASE

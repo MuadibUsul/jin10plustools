@@ -42,7 +42,7 @@
   ],
   "host_permissions": [
     "https://www.jin10.com/*",
-    "https://plus.example.com/*"
+    "https://jin10plustools-main.vercel.app/*"
   ],
   "options_page": "src/options/index.html",
   "optional_host_permissions": [

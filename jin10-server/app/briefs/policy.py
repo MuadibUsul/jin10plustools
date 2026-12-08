@@ -12,7 +12,7 @@ CATEGORIES = {
     'gpu_rental': 'AI景气度指标',
 }
 AUTO_CATEGORIES = ('liquidity', 'volume', 'turnover', 'valuation', 'oil_etf',
-                   'us_barometer', 'us_structure')
+                   'us_barometer', 'us_structure', 'token_cost', 'gpu_rental')
 
 
 def previous_weekday(day: date) -> date:

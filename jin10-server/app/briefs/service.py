@@ -110,7 +110,12 @@ def prepare_chart_notes_revision(issue, previous, notes):
     source_name = 'liquidity-snapshot.json' if issue.category == 'liquidity' else 'ai-compute-source.json'
     source = source_image.parent / source_name
     if not source.is_file():
-        raise ValueError('本版缺少原始图表数据，请重新生成稿件后修改注释')
+        from app.services.storage import read_bytes
+        raw_source = read_bytes(source)
+        if raw_source is None:
+            raise ValueError('本版缺少原始图表数据，请重新生成稿件后修改注释')
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(raw_source)
     rows = json.loads(source.read_text(encoding='utf-8'))
     root = root_for(issue.team_id)
     folder = root / 'delivery' / uuid.uuid4().hex
@@ -132,6 +137,10 @@ def prepare_chart_notes_revision(issue, previous, notes):
         payload['fixed_notes'] = payload['chart_notes'] = notes
         payload['artifact_dir'] = folder.relative_to(root).as_posix()
         payload['image_sha256'] = {image.name: hashlib.sha256(image.read_bytes()).hexdigest()}
+        from app.services.storage import write_atomic
+        for artifact in folder.iterdir():
+            if artifact.is_file():
+                write_atomic(artifact, artifact.read_bytes())
         return payload, folder
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
@@ -308,7 +317,11 @@ def artifact_path(issue,version,name):
     root=root_for(issue.team_id).resolve()
     folder=(root/data['artifact_dir']).resolve()
     path=(folder/name).resolve()
-    if not path.is_relative_to(root) or path.parent!=folder or not path.is_file():raise ValueError('图片文件不存在')
+    if not path.is_relative_to(root) or path.parent!=folder:raise ValueError('图片文件不存在')
+    if not path.is_file():
+        from app.services.storage import read_bytes
+        content=read_bytes(path)
+        if content is None:raise ValueError('图片文件不存在')
     if hashlib.sha256(path.read_bytes()).hexdigest()!=data['image_sha256'][name]:raise ValueError('图片校验失败')
     return path
 

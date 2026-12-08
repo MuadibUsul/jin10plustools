@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import shutil
 import tempfile
 import threading
 from collections import OrderedDict
@@ -32,7 +33,7 @@ from app.ppt.models import DailyIssue, DailyItem, DailySection, ImageRef, Sectio
 from app.ppt.pdf import PdfConversionError, pptx_to_pdf
 from app.schemas import GenerateRequest
 
-from .storage import asset_path
+from .storage import asset_path, read_bytes, write_atomic
 from .cover_selection import recommend_cover_ids
 from .issue_images import ImageSizeError, image_zip
 from .issue_layout import apply_layout, editable_elements
@@ -55,13 +56,25 @@ def original_asset_ids(material: Material) -> list[str]:
     return ids
 
 
-def _image_refs(material: Material, available: set[str]) -> list[ImageRef]:
+def _image_refs(material: Material, available: set[str], asset_cache: Path) -> list[ImageRef]:
     edits = material.edits or {}
     ids = edits["images"] if edits.get("images") is not None else original_asset_ids(material)
-    return [ImageRef(path=asset_path(material.team_id, aid)) for aid in ids if aid in available]
+    refs: list[ImageRef] = []
+    for aid in ids:
+        if aid not in available:
+            continue
+        source = asset_path(material.team_id, aid)
+        data = read_bytes(source)
+        if data is None:
+            continue
+        local = asset_cache / str(material.team_id) / aid
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(data)
+        refs.append(ImageRef(path=local))
+    return refs
 
 
-def to_daily_item(material: Material, available_assets: set[str]) -> DailyItem:
+def to_daily_item(material: Material, available_assets: set[str], asset_cache: Path) -> DailyItem:
     edits = material.edits or {}
     paragraphs = [
         p for module in (material.interpretation or {}).get("modules", []) for p in module.get("paragraphs", []) if p
@@ -73,7 +86,7 @@ def to_daily_item(material: Material, available_assets: set[str]) -> DailyItem:
         title=edits.get("title") or material.title,
         news=news or None,
         interpretation=paragraphs,
-        images=_image_refs(material, available_assets),
+        images=_image_refs(material, available_assets, asset_cache),
     )
 
 
@@ -81,7 +94,8 @@ def issue_dir(team_id: uuid.UUID, issue_id: uuid.UUID) -> Path:
     return get_settings().storage_dir / str(team_id) / "issues" / str(issue_id)
 
 
-def _daily_issue(db: Session, user: User, req: GenerateRequest) -> DailyIssue:
+def _daily_issue(db: Session, user: User, req: GenerateRequest, asset_cache: Path | None = None) -> DailyIssue:
+    asset_cache = asset_cache or (get_settings().storage_dir / '.asset-cache')
     ids = [mid for s in req.sections for mid in s.material_ids]
     if len({s.id for s in req.sections}) != len(req.sections):
         raise IssueBuildError("同一个栏目不能出现两次")
@@ -114,7 +128,7 @@ def _daily_issue(db: Session, user: User, req: GenerateRequest) -> DailyIssue:
         date=req.issue_date,
         cover_indices=[index for index, mid in enumerate(ordered_ids) if str(mid) in cover_ids],
         sections=[
-            DailySection(id=SectionId(s.id), items=[to_daily_item(rows[mid], asset_ids) for mid in s.material_ids])
+            DailySection(id=SectionId(s.id), items=[to_daily_item(rows[mid], asset_ids, asset_cache) for mid in s.material_ids])
             for s in req.sections
         ],
     )
@@ -124,8 +138,9 @@ def render_issue(
     db: Session, user: User, req: GenerateRequest, out_dir: Path
 ) -> tuple[Path, Path | None, int, list[str]]:
     """生成 PPTX 与 PDF（预览与正式生成共用），返回 (pptx, pdf 或 None, 页数, 提示)"""
+    out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        report = generate(_daily_issue(db, user, req), out_dir / f"PLUS日报-{req.issue_date:%Y-%m-%d}.pptx")
+        report = generate(_daily_issue(db, user, req, out_dir / '.assets'), out_dir / f"PLUS日报-{req.issue_date:%Y-%m-%d}.pptx")
     except (CoverLayoutError, ValueError, OSError) as err:
         raise IssueBuildError(str(err)) from None
     try:
@@ -151,6 +166,11 @@ def build_issue(db: Session, user: User, req: GenerateRequest) -> Issue:
     )
     storage = get_settings().storage_dir
     pptx, pdf, pages, warnings = render_issue(db, user, req, issue_dir(user.team_id, issue.id))
+    if get_settings().storage_backend == 'supabase':
+        write_atomic(pptx, pptx.read_bytes())
+        if pdf is not None:
+            write_atomic(pdf, pdf.read_bytes())
+    shutil.rmtree(pptx.parent / '.assets', ignore_errors=True)
     issue.pptx_path = str(pptx.relative_to(storage))
     issue.pdf_path = str(pdf.relative_to(storage)) if pdf else None
     issue.page_count = pages

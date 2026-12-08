@@ -1,7 +1,7 @@
-"""Read only the four visible summary cards on Silicon Data's public site.
+"""Read only visible summary cards and history tables on Silicon Data's public site.
 
-Called by an editor's compute-brief production job. It does not query portal
-pages, private endpoints, embedded Next.js data, or chart APIs.
+Used by a guarded production job or a scheduled data-reconciliation job. It does
+not query portal pages, private endpoints, embedded Next.js data, or chart APIs.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from lxml import html
 
 ORIGIN = 'https://www.silicondata.com'
 ROBOT = ORIGIN + '/robots.txt'
-USER_AGENT = 'PLUSBriefFetch/1.0 (editor-triggered public summary reader)'
+USER_AGENT = 'PLUSBriefFetch/1.0 (visible public summary reader)'
 MAX_HTML = 750_000
 MAX_ROBOTS = 30_000
 PAGES = {

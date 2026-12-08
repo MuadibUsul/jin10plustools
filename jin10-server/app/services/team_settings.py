@@ -34,6 +34,11 @@ def cipher(secret=None):
     if secret is None:
         secret = settings.team_key_secret
         if not secret:
+            if settings.storage_backend == 'supabase':
+                raise RuntimeError(
+                    'PLUS_TEAM_KEY_SECRET must be configured when PLUS_STORAGE_BACKEND=supabase; '
+                    'temporary containers cannot persist the generated encryption key'
+                )
             # This key belongs to the persistent data volume, not to login sessions.
             path = settings.storage_dir / '.team-ai-encryption-key'
             if not path.exists():

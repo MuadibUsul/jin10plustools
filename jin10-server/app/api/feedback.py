@@ -9,20 +9,25 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.db.models import Feedback, FeedbackMcpCredential, FeedbackNotificationRead, Role, Team, User, utcnow
 from app.deps import CurrentUser, DbSession
-from app.services.storage import feedback_path, write_atomic
+from app.services.storage import feedback_path, read_bytes, write_atomic
 
 router = APIRouter(prefix='/api/feedback', tags=['feedback'])
 
 MAX_TITLE = 200
 MAX_CONTENT = 5000
 MAX_NAME = 100
+
+
+def _stream_bytes(data: bytes, chunk_size: int = 64 * 1024):
+    for offset in range(0, len(data), chunk_size):
+        yield data[offset:offset + chunk_size]
 
 
 def sniff_image(data: bytes) -> tuple[str, str] | None:
@@ -182,10 +187,14 @@ async def submit(db: DbSession, user: CurrentUser,
         raise HTTPException(422, f'提交人姓名不能为空且不超过 {MAX_NAME} 字')
     data, sniffed = b'', None
     if image is not None and image.filename:
-        limit = get_settings().max_feedback_bytes
+        settings = get_settings()
+        limit = settings.max_feedback_bytes
+        if settings.storage_backend == 'supabase':
+            # MCP returns an image as base64 JSON; keep that response under 4.5 MB.
+            limit = min(limit, 3_000_000)
         data = await image.read(limit + 1)
         if len(data) > limit:
-            raise HTTPException(413, '示意图过大，请压缩到 5MB 以内')
+            raise HTTPException(413, f'示意图过大，请压缩到 {limit / 1_000_000:.1f} MB 以内')
         sniffed = sniff_image(data)
         if sniffed is None:
             raise HTTPException(415, '示意图仅支持 PNG、JPEG 或 WebP')
@@ -199,6 +208,14 @@ def image(feedback_id: uuid.UUID, db: DbSession, user: CurrentUser):
     row = db.scalars(select(Feedback).where(Feedback.id == feedback_id,
                                             Feedback.team_id == user.team_id)).first()
     path = image_file(row)
+    if get_settings().storage_backend == 'supabase':
+        data = read_bytes(path)
+        if data is None:
+            raise HTTPException(404, '未找到示意图')
+        return StreamingResponse(_stream_bytes(data), media_type=row.image_mime or 'application/octet-stream',
+                                 headers={'Cache-Control': 'private, max-age=3600'})
+    if not path.is_file():
+        raise HTTPException(404, '未找到示意图')
     return FileResponse(path, media_type=row.image_mime or 'application/octet-stream',
                         headers={'Cache-Control': 'private, max-age=3600'})
 
@@ -208,6 +225,6 @@ def image_file(row: Feedback | None):
         raise HTTPException(404, '未找到示意图')
     root = get_settings().storage_dir.resolve()
     path = (root / row.image_path).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
+    if not path.is_relative_to(root):
         raise HTTPException(404, '未找到示意图')
     return path

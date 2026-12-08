@@ -87,7 +87,6 @@ function renderSettings(settings) {
       node('p', `可用变量：${templateVars[category.id] || '{builtin_body}'}`, 'muted'));
     $('#template-fields').append(group);
   }
-  $('#schedule-enabled').checked = data.schedule_enabled; $('#schedule-enabled').disabled = !data.can_admin;
   $('#data-collection-enabled').checked = data.data_collection_enabled; $('#data-collection-enabled').disabled = !data.can_admin;
   $('#ai-fields').replaceChildren();
   $('#ai-provider').value = data.ai_provider || 'deepseek';
@@ -562,7 +561,6 @@ $('#settings-form').onsubmit = async (event) => {
       if (Object.keys(changes).length) body.ai = changes;
     }
     if (data.can_admin) {
-      body.schedule_enabled = $('#schedule-enabled').checked;
       if ($('#editorial-mode').value !== data.editorial?.mode) body.editorial_mode=$('#editorial-mode').value;
       if ($('#adopt-current-style').checked) body.adopt_current_style=true;
     }

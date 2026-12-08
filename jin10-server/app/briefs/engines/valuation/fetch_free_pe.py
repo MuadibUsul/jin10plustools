@@ -38,15 +38,24 @@ class FetchPEError(RuntimeError):
 
 def observed_values(raw):
     data=_parse_json(raw)
-    if 'index_eva_pe_growths' in data:records=data['index_eva_pe_growths']
-    elif data.get('index_code')=='SH000300':records=[data]
-    else:raise FetchPEError('invalid_data','PE evidence does not identify CSI 300 observations.')
+    records=_source_records(data)
     values={}
     for row in records:
         day=_timestamp_day(row['ts'])
         if day in values:raise FetchPEError('invalid_data','PE evidence repeats a date.')
         values[day]=_number(row['pe'])
     return values
+
+
+def _source_records(data):
+    if 'index_eva_pe_growths' in data:return data['index_eva_pe_growths']
+    if data.get('index_code')=='SH000300':return [data]
+    # Dated archives of the provider's public index_eva/dj response retain
+    # the original daily observation even after pe_history downsamples it.
+    if isinstance(data.get('items'),list):
+        records=[row for row in data['items'] if isinstance(row,dict) and row.get('index_code')=='SH000300']
+        if len(records)==1:return records
+    raise FetchPEError('invalid_data','PE evidence does not identify CSI 300 observations.')
 
 
 def _day(value):
@@ -264,8 +273,7 @@ def fetch_pe(expected_date, previous_date, output_dir, *, verify_detail=False, u
                 original=evidence_path.read_bytes()
                 if hashlib.sha256(original).hexdigest()!=row.get('source_sha256'):continue
                 original_data=_parse_json(original)
-                records=original_data.get('index_eva_pe_growths',[])
-                if original_data.get('index_code')=='SH000300':records=[original_data]
+                records=_source_records(original_data)
                 if not any(_timestamp_day(item['ts'])==day and _number(item['pe'])==value for item in records):continue
                 timestamp=int(datetime.fromisoformat(day).replace(tzinfo=CHINA).timestamp()*1000)
                 recovered.append({'ts':timestamp,'pe':str(value)})
@@ -296,7 +304,7 @@ def fetch_pe(expected_date, previous_date, output_dir, *, verify_detail=False, u
                 continue
             value = next(_number(row['pe_ttm_mcw_raw']) for row in capture['rows'] if row['date'] == previous_date)
             for item in capture['raw_evidence']:
-                records = _parse_json(Path(item['file']).read_bytes()).get('index_eva_pe_growths', [])
+                records = _source_records(_parse_json(Path(item['file']).read_bytes()))
                 recovery = next((row for row in records if _timestamp_day(row['ts']) == previous_date
                                  and _number(row['pe']) == value), None)
                 if recovery is not None:

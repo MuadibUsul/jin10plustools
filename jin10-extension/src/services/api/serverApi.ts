@@ -77,6 +77,11 @@ export async function pushMaterials(materials: NewsMaterial[], session?: AuthSes
   return res.results;
 }
 
+/** Serialized payload size used to stay below serverless request/response limits. */
+export function pushPayloadBytes(materials: NewsMaterial[]): number {
+  return new TextEncoder().encode(JSON.stringify({ materials: materials.map(toMaterialIn) })).byteLength;
+}
+
 export function fetchChanges(cursor: string | null, limit = 200, session?: AuthSession) {
   const params = new URLSearchParams({ limit: String(limit) });
   if (cursor) params.set('cursor', cursor);
@@ -93,11 +98,30 @@ export async function missingAssets(ids: string[], session?: AuthSession): Promi
 
 export async function uploadAsset(asset: ImageAsset, session?: AuthSession): Promise<void> {
   const blob = await (await fetch(asset.data_url)).blob();
-  await apiRequest<void>(`/api/assets/${asset.id}`, {
-    method: 'PUT',
+  const upload = await apiRequest<{ exists: boolean; upload_id?: string; chunk_size?: number }>(`/api/assets/uploads/${asset.id}`, {
+    method: 'POST',
     session,
-    body: blob,
-    headers: { 'Content-Type': asset.mime, 'X-Source-Url': encodeURIComponent(asset.source_url) },
+    headers: {
+      'Content-Type': asset.mime,
+      'X-Source-Url': encodeURIComponent(asset.source_url),
+      'X-Asset-Size': String(blob.size),
+    },
+  });
+  if (upload.exists) return;
+  if (!upload.upload_id || !upload.chunk_size) throw new Error('服务端没有返回有效的图片上传任务');
+  const chunkCount = Math.ceil(blob.size / upload.chunk_size);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+  const sha256 = [...digest].map((value) => value.toString(16).padStart(2, '0')).join('');
+  for (let index = 0; index < chunkCount; index++) {
+    await apiRequest<void>(`/api/assets/uploads/${upload.upload_id}/${index}`, {
+      method: 'PUT', session,
+      body: blob.slice(index * upload.chunk_size, (index + 1) * upload.chunk_size),
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+  }
+  await apiRequest<void>(`/api/assets/uploads/${upload.upload_id}/complete`, {
+    method: 'POST', session,
+    json: { source_url: asset.source_url, mime: asset.mime, size: blob.size, sha256, chunk_count: chunkCount },
   });
 }
 

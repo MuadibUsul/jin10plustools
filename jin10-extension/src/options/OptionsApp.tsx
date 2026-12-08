@@ -5,7 +5,7 @@ import { getCaptureShortcut, getLastApiBaseUrl, normalizeApiBaseUrl, setCaptureS
 import { DEFAULT_CAPTURE_SHORTCUT, formatCaptureShortcut, type CaptureShortcut } from '@/shared/shortcut';
 
 /** 团队服务端默认地址 */
-const DEFAULT_API_BASE_URL = 'https://plus.example.com';
+const DEFAULT_API_BASE_URL = 'https://jin10plustools-main.vercel.app';
 
 const ROLE_LABEL = { admin: '管理员', editor: '编辑', viewer: '只读' } as const;
 
@@ -158,7 +158,7 @@ export function OptionsApp() {
                 required
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://plus.example.com"
+                placeholder="https://jin10plustools-main.vercel.app"
                 className="rounded-lg border border-slate-200 px-3 py-2 outline-none focus:border-plus-500"
               />
               {isInsecureRemote(baseUrl) && (

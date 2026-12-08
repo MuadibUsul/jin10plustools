@@ -141,6 +141,19 @@ def run_once(factory: sessionmaker[Session], client: JevClient | None) -> int:
     return len(ids)
 
 
+def has_eligible_pending(factory: sessionmaker[Session], client: JevClient | None) -> bool:
+    """Keep an on-demand Daemon alive only while configured AI work remains."""
+    with factory() as db:
+        eligible = [team.id for team in db.scalars(select(Team)) if _team_jev_eligible(team, client)]
+        if not eligible:
+            return False
+        return db.scalar(select(Material.id).where(
+            Material.team_id.in_(eligible),
+            Material.ai_status.in_(('pending', 'analyzing')),
+            Material.deleted_at.is_(None),
+        ).limit(1)) is not None
+
+
 class AnalysisWorker(threading.Thread):
     def __init__(self, factory: sessionmaker[Session], client: JevClient | None, interval: float) -> None:
         super().__init__(name="plus-ai-worker", daemon=True)

@@ -10,14 +10,14 @@ import time
 from pathlib import Path
 from datetime import date,datetime,timedelta,time as clock
 
-from sqlalchemy import case,select,text,update,func
+from sqlalchemy import and_,case,or_,select,text,update,func
 
 from app.config import get_settings
 from app.db.models import BriefConfig,BriefIssue,BriefJob,BriefVersion,BriefSourceSnapshot,BriefDataCheck,Team,utcnow
 from app.services.team_settings import briefs_ai
 from .delivery import default_notes
 from app.db.session import get_session_factory,get_engine
-from .policy import AUTO_CATEGORIES,CATEGORIES,CHINA,expected_date,first_run,production_window,next_slot
+from .policy import CATEGORIES,CHINA,expected_date,production_window,next_slot
 from .service import enqueue,ensure_issue,owned,append_version,root_for,find_issue,edition_payload
 from .source_archive import archive_run,restore_pe_capture
 from .progress import record,read
@@ -53,7 +53,7 @@ def heartbeat(state='idle',job_id=None):
 
 
 def public_read_requested(job) -> bool:
-    """Only an editor's Generate action reads the public compute pages."""
+    """Only explicit editor generation reads public pages inline with draft creation."""
     return (job.category in PUBLIC_COMPUTE_CATEGORIES and job.action == 'produce'
             and job.created_by is not None and getattr(job, 'manual_capture', None) is None)
 
@@ -124,38 +124,8 @@ def capture_manual_for_job(factory, job_id, out):
 
 
 def schedule(factory,now=None):
-    if drain_requested():return 0
-    now=now or datetime.now(CHINA)
-    if not production_window(now):return 0
-    local=now.astimezone(CHINA);count=0
-    with factory() as db:
-        for config in db.scalars(select(BriefConfig).where(BriefConfig.enabled.is_(True))):
-            for category in AUTO_CATEGORIES:
-                if local.time().replace(tzinfo=None)<first_run(category):continue
-                from .trading_calendar import CalendarUnavailable
-                try:target=expected_date(category,local.date())
-                except CalendarUnavailable:continue
-                issue=find_issue(db,config.team_id,local.date(),category)
-                if issue and issue.version:
-                    if category not in ('oil_etf','liquidity') or issue.confirmed_version is not None:continue
-                    current=db.scalar(select(BriefVersion).where(BriefVersion.issue_id==issue.id,BriefVersion.number==issue.version))
-                    if current is None or current.kind=='edited':continue
-                    # The issuer can update after the first successful latest-value
-                    # run. Recheck once per 20-minute slot without duplicate drafts.
-                    cycle='latest-'+local.strftime('%H')+'-'+str(local.minute//20)
-                    existing=db.scalar(select(BriefJob.id).where(BriefJob.team_id==config.team_id,
-                        BriefJob.issue_date==local.date(),BriefJob.category==category,BriefJob.dedupe_key.endswith(':'+cycle)))
-                    if not existing:
-                        enqueue(db,config.team_id,local.date(),category,action='refresh',cycle=cycle);count+=1
-                    continue
-                delivered=db.scalar(select(BriefVersion.id).join(BriefIssue,BriefVersion.issue_id==BriefIssue.id).where(
-                    BriefIssue.team_id==config.team_id,BriefIssue.category==category,
-                    BriefVersion.number==BriefIssue.version,
-                    BriefVersion.payload['data_date'].as_string()==target.isoformat()).limit(1))
-                if delivered:continue
-                enqueue(db,config.team_id,local.date(),category);count+=1
-        db.commit()
-    return count
+    """Legacy compatibility hook. Fixed briefs are now manual-trigger only."""
+    return 0
 
 
 def claim(factory,now=None):
@@ -163,9 +133,10 @@ def claim(factory,now=None):
     now=now or utcnow()
     with factory() as db:
         # Main loop has one advisory-locked runner; expired jobs survive restarts, bounded by max attempts.
-        db.execute(update(BriefJob).where(BriefJob.status=='running',BriefJob.lease_until<now,BriefJob.attempts>=6)
+        expired_lease=or_(BriefJob.lease_until.is_(None),BriefJob.lease_until<now)
+        db.execute(update(BriefJob).where(BriefJob.status=='running',expired_lease,BriefJob.attempts>=6)
                    .values(status='failed',active_key=None,lease_until=None,error='任务多次中断或超时，已停止自动重试',updated_at=now))
-        db.execute(update(BriefJob).where(BriefJob.status=='running',BriefJob.lease_until<now)
+        db.execute(update(BriefJob).where(BriefJob.status=='running',expired_lease)
                    .values(status='queued',error='上次运行中断，已重新排队',lease_until=None))
         query = select(BriefJob).where(BriefJob.status.in_(['queued','waiting']),
             BriefJob.next_attempt_at<=now).order_by(
@@ -214,6 +185,59 @@ def schedule_reconciliation(factory,now=None):
                     enqueue(db,config.team_id,issue_day,category,action='reconcile',cycle=cycle)
                     count+=1;queued=True;break
                 if queued:break
+        db.commit()
+    return count
+
+
+def schedule_public_compute_reconciliation(factory, now=None):
+    """Fetch public AI-compute sources before guarded morning drafts."""
+    now = now or datetime.now(CHINA)
+    local = now.astimezone(CHINA)
+    local_time = local.time().replace(tzinfo=None)
+    if local.weekday() >= 5:
+        return 0
+    if clock(8, 0) <= local_time < clock(10, 0):
+        issue_day = local.date()
+    elif clock(22, 0) <= local_time < clock(23, 30):
+        issue_day = local.date() + timedelta(days=1)
+    else:
+        return 0
+    cycle = issue_day.strftime('%Y%m%d') + f'-public-{local.hour}-{local.minute // 20}'
+    count = 0
+    with factory() as db:
+        configs = db.scalars(select(BriefConfig).where(BriefConfig.enabled.is_(True))).all()
+        for config in configs:
+            for category in ('token_cost', 'gpu_rental'):
+                target = expected_date(category, issue_day)
+                latest_check = db.scalars(select(BriefDataCheck).where(
+                    BriefDataCheck.team_id == config.team_id,
+                    BriefDataCheck.category == category,
+                    BriefDataCheck.data_date == target,
+                ).order_by(BriefDataCheck.created_at.desc()).limit(1)).first()
+                if latest_check and latest_check.report.get('current_data_valid'):
+                    continue
+                attempts = db.scalar(select(func.count()).select_from(BriefJob).where(
+                    BriefJob.team_id == config.team_id,
+                    BriefJob.issue_date == issue_day,
+                    BriefJob.category == category,
+                    BriefJob.action == 'reconcile',
+                    BriefJob.dedupe_key.contains(':public-'),
+                ))
+                if attempts >= 4:
+                    continue
+                active = db.scalar(select(BriefJob.id).where(
+                    BriefJob.team_id == config.team_id,
+                    BriefJob.issue_date == issue_day,
+                    BriefJob.category == category,
+                    BriefJob.status.in_(('queued', 'waiting', 'running')),
+                ).limit(1))
+                dedupe_key = f'{config.team_id}:{issue_day}:{category}:reconcile:production:{cycle}'
+                exists = db.scalar(select(BriefJob.id).where(BriefJob.dedupe_key == dedupe_key))
+                if active or exists:
+                    continue
+                enqueue(db, config.team_id, issue_day, category,
+                        action='reconcile', cycle=cycle)
+                count += 1
         db.commit()
     return count
 
@@ -298,8 +322,8 @@ def execute(factory,id):
         save(out/'history-restore-error.json',{'error':str(exc),'fresh_acquisition_continues':True})
     if restored:record(out,1,f'已从数据库恢复{restored}条真实历史记录')
     if action=='reconcile' and category in PUBLIC_COMPUTE_CATEGORIES:
-        # Collect and backfill observations automatically; generating or adopting
-        # text/images for these two categories remains an editor-only action.
+        # Reconciliation only records observations. A separate morning job may
+        # generate the edition after its target-day data passes validation.
         try:
             capture=capture_public_for_job(factory,id,out)
             from .data_reliability import record_run
@@ -548,6 +572,10 @@ def execute(factory,id):
             if payload and payload.get('valid') and category == 'valuation' and action!='render':
                 from .valuation_observations import save_history
                 save_history(db, team_id, id, out/'erp-plot-data.json')
+            # File-backed snapshots and outputs must be durable before database
+            # rows begin referencing them on a stateless worker instance.
+            from app.services.storage import sync_storage_dir
+            sync_storage_dir()
         except Exception as exc:
             db.rollback()
             job=db.get(BriefJob,id)
@@ -628,21 +656,65 @@ def execute_safely(factory, id):
             log.exception('Could not persist failure status for crashed job %s', id)
 
 
-def main():
+def has_runnable_jobs(factory, now=None):
+    """Avoid a full Supabase archive scan while the queue is idle."""
+    now=now or utcnow()
+    with factory() as db:
+        pending=select(BriefJob.id).where(
+            or_(
+                and_(BriefJob.status.in_(['queued','waiting']),BriefJob.next_attempt_at<=now),
+                and_(BriefJob.status=='running',or_(BriefJob.lease_until.is_(None),BriefJob.lease_until<now)),
+            )
+        ).limit(1)
+        return db.scalar(pending) is not None
+
+
+def has_pending_jobs(factory):
+    """Return whether work is queued, including retries scheduled for later."""
+    with factory() as db:
+        return db.scalar(select(BriefJob.id).where(
+            BriefJob.status.in_(['queued', 'waiting', 'running'])
+        ).limit(1)) is not None
+
+
+def main(stop_event=None, idle_check=None):
     logging.basicConfig(level=logging.INFO)
     factory=get_session_factory();engine=get_engine()
     # A session advisory lock also protects shared per-team historical snapshots.
     from .worker_lock import WorkerLock
     with WorkerLock(engine,get_settings().storage_dir/'.brief-worker.lock',abort_on_lock_loss) as guard:
-        while True:
+        idle_since = None
+        while stop_event is None or not stop_event.is_set():
             guard.check()
             try:
                 heartbeat('idle')
                 if drain_requested():time.sleep(5);continue
-                schedule(factory);schedule_reconciliation(factory);id=claim(factory)
-                if id:execute_safely(factory,id);continue
+                schedule_public_compute_reconciliation(factory);schedule_reconciliation(factory)
+                id=None
+                if has_runnable_jobs(factory):
+                    # API instances can update archived inputs independently;
+                    # refresh the local working tree immediately before a job.
+                    sync_storage_dir()
+                    id=claim(factory)
+                if id:
+                    execute_safely(factory,id)
+                    idle_since = None
+                    sync_storage_dir()
+                    continue
+                if (stop_event is not None and not has_pending_jobs(factory)
+                        and not (idle_check and idle_check())):
+                    if idle_since is None:
+                        idle_since = time.monotonic()
+                    elif time.monotonic() - idle_since >= 60:
+                        log.info('No queued brief work for 60 seconds; stopping the on-demand worker')
+                        return
+                else:
+                    idle_since = None
             except Exception:log.exception('Brief worker iteration failed')
-            time.sleep(30)
+            if stop_event is None:
+                time.sleep(30)
+            else:
+                stop_event.wait(30)
 
 
 if __name__=='__main__':main()

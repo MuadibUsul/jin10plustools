@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -20,6 +22,7 @@ from app.ai.jev_client import JevClient
 from app.ai.worker import AnalysisWorker
 from app.api import assets, auth, board, collab, issues, materials
 from app.api import briefs, chat2api, export, feedback, feedback_mcp, live, settings as team_settings
+from app.api import worker_schedule
 try:
     from app.api import news_skill_os
 except ImportError as exc:
@@ -31,9 +34,26 @@ except ImportError as exc:
 from app.config import get_settings
 from app.db.session import get_session_factory
 from app.services.maintenance import MaintenanceWorker
+from app.services.storage import sync_storage_dir
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("plus")
+_schema_ready = threading.Event()
+_schema_error: BaseException | None = None
+
+
+def _upgrade_schema_in_background() -> None:
+    global _schema_error
+    try:
+        from app.vercel_startup import main as upgrade_schema
+
+        upgrade_schema()
+        log.info("Database schema migration completed")
+    except BaseException as exc:
+        _schema_error = exc
+        log.exception("Database schema migration failed")
+    finally:
+        _schema_ready.set()
 
 
 @asynccontextmanager
@@ -42,21 +62,57 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     if settings.jwt_secret == "dev-only-change-me":
         log.warning("PLUS_JWT_SECRET 正在使用开发默认值，生产环境请务必配置随机强密钥")
     worker: AnalysisWorker | None = None
-    if settings.ai_worker_enabled:
-        worker = AnalysisWorker(get_session_factory(), JevClient.from_settings() if settings.jev_api_key else None, settings.ai_worker_interval_seconds)
-        worker.start()
+    maintenance: MaintenanceWorker | None = None
+    if settings.external_worker_mode:
+        log.info("后台任务由独立 worker 运行（PLUS_EXTERNAL_WORKER_MODE=true）")
+        threading.Thread(
+            target=_upgrade_schema_in_background,
+            name="vercel-schema-upgrade",
+            daemon=True,
+        ).start()
     else:
-        log.info("后台 JEV 分析轮询未开启（PLUS_AI_WORKER_ENABLED=false）")
-    maintenance = MaintenanceWorker(get_session_factory(), settings.retention_days)
-    maintenance.start()
+        _schema_ready.set()
+        if settings.ai_worker_enabled:
+            worker = AnalysisWorker(get_session_factory(), JevClient.from_settings() if settings.jev_api_key else None, settings.ai_worker_interval_seconds)
+            worker.start()
+        else:
+            log.info("后台 JEV 分析轮询未开启（PLUS_AI_WORKER_ENABLED=false）")
+        maintenance = MaintenanceWorker(get_session_factory(), settings.retention_days)
+        maintenance.start()
     yield
-    maintenance.stop()
+    if maintenance:
+        maintenance.stop()
     if worker:
         worker.stop()
 
 
 app = FastAPI(title="PLUS Research API", version="0.2.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=5)
+
+
+@app.middleware('http')
+async def durable_file_mirror(request, call_next):
+    if get_settings().storage_backend != 'supabase':
+        return await call_next(request)
+    if request.url.path in {'/api/health', '/api/ready'}:
+        return await call_next(request)
+    if request.method in {'GET', 'HEAD'} and not request.url.path.startswith('/api/'):
+        return await call_next(request)
+    if get_settings().external_worker_mode and request.url.path.startswith('/api/'):
+        ready = await run_in_threadpool(_schema_ready.wait, 90)
+        if not ready or _schema_error is not None:
+            return JSONResponse(status_code=503, content={'detail': '服务正在初始化数据库，请稍后重试'})
+    # The worker owns full archive reconciliation. User-facing endpoints use
+    # Supabase object reads directly; only the verbose process inspector still
+    # needs the complete local workspace tree.
+    if not (request.url.path.startswith('/api/briefs/jobs/') and request.url.path.endswith('/process')):
+        return await call_next(request)
+    try:
+        await run_in_threadpool(sync_storage_dir, force=False)
+    except Exception:
+        log.exception('Could not load durable file store before request')
+        return JSONResponse(status_code=503, content={'detail': '持久文件存储暂不可用，请稍后重试'})
+    return await call_next(request)
 
 
 @app.exception_handler(RequestValidationError)
@@ -78,6 +134,7 @@ app.include_router(live.router)
 app.include_router(export.router)
 app.include_router(feedback.router)
 app.include_router(feedback_mcp.router)
+app.include_router(worker_schedule.router)
 if news_skill_os is not None:
     app.include_router(news_skill_os.router)
 @app.middleware('http')

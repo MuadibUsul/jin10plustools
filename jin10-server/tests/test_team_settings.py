@@ -13,9 +13,11 @@ def test_settings_are_team_scoped_versioned_and_do_not_expose_keys(client, seed,
         db.commit()
     initial = client.get('/api/settings', headers=admin).json()
     key = 'test-private-api-key-123456789'
+    assert client.put('/api/settings', headers=admin, json={
+        'revision': initial['revision'], 'schedule_enabled': True}).status_code == 422
     result = client.put('/api/settings', headers=admin, json={
         'revision': initial['revision'], 'notes': {'valuation': '团队估值注释'},
-        'schedule_enabled': True, 'ai': {'deepseek': {'key': key, 'model': 'deepseek-chat'}}})
+        'ai': {'deepseek': {'key': key, 'model': 'deepseek-chat'}}})
     assert result.status_code == 200
     assert key not in result.text
     data = result.json()
@@ -26,12 +28,13 @@ def test_settings_are_team_scoped_versioned_and_do_not_expose_keys(client, seed,
         assert key not in str(team.settings)
         assert provider(team, 'deepseek')['key'] == key
         assert team.settings['scoring'] == {'impact': 0.7} and team.settings['unrelated']
-        assert db.get(BriefConfig, team.id).enabled
+        config = db.get(BriefConfig, team.id)
+        assert config is None or not config.enabled
     other = client.get('/api/settings', headers=outsider).json()
     assert not other['note_revisions']
     assert next(c['notes'] for c in other['categories'] if c['id'] == 'valuation') != '团队估值注释'
     assert not other['schedule_enabled']
-    # Editors may choose the engine and model, but credentials and scheduling stay admin-only.
+    # Editors may choose the engine and model; credentials and collection settings stay admin-only.
     assert client.put('/api/settings', headers=editor, json={'revision': 1, 'ai': {'deepseek': {'key': 'editor-key-0123456'}}}).status_code == 403
     assert client.put('/api/settings', headers=editor, json={'revision': 1, 'ai': {'deepseek': {'enabled': False}}}).status_code == 403
     assert client.put('/api/settings', headers=editor, json={'revision': 1, 'ai': {'deepseek': {'model': 'deepseek-chat'}}}).status_code == 200

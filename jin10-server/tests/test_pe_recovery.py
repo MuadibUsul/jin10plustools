@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.briefs.engines.valuation.fetch_free_pe import fetch_pe, normalize_pe, verified_capture, FetchPEError
+from app.briefs.engines.valuation.fetch_free_pe import fetch_pe, normalize_pe, observed_values, verified_capture, FetchPEError
 from app.briefs.source_archive import import_pe_capture, restore_pe_capture
 from app.db.models import BriefJob, BriefSourceSnapshot
 
@@ -15,6 +15,15 @@ def response(values):
     return json.dumps({'result_code': 0, 'data': {'index_eva_pe_growths': [
         {'ts': int(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()*1000), 'pe': value}
         for day, value in values.items()]}}).encode()
+
+
+def test_dated_danjuan_list_capture_preserves_only_csi_300_value():
+    raw=json.dumps({'result_code':0,'data':{'items':[
+        {'index_code':'SH000300','ts':1796227200000,'pe':13.5778},
+        {'index_code':'SH000016','ts':1796227200000,'pe':12.3}]}}).encode()
+    assert str(observed_values(raw)['2026-12-03'])=='13.5778'
+    with pytest.raises(FetchPEError):
+        observed_values(json.dumps({'result_code':0,'data':{'items':[]}}).encode())
 
 
 def capture(folder):

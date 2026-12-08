@@ -17,12 +17,23 @@ class Settings(BaseSettings):
     #: JWT 签名密钥，生产环境必须设置为随机长字符串
     jwt_secret: str = Field(default="dev-only-change-me", min_length=16)
     jwt_expire_hours: int = 24 * 90
-    #: Optional independently managed encryption secret; otherwise a volume-persistent key is used.
+    #: Independently managed encryption secret; required for stateless Supabase storage.
     team_key_secret: str = ''
     #: 工作台显示窗口；业务原文、编辑和图片永久归档，不据此硬删除
     retention_days: int = 7
     #: 素材图片、生成的 PPT 等文件存放目录
     storage_dir: Path = Path("data/storage")
+    storage_backend: Literal['local', 'supabase'] = 'local'
+    supabase_url: str = ''
+    supabase_storage_bucket: str = 'plus-files'
+    supabase_service_role_key: str = ''
+    external_worker_mode: bool = False
+    cron_secret: str = Field(default='', validation_alias=AliasChoices('CRON_SECRET', 'PLUS_CRON_SECRET'))
+    vercel_api_token: str = ''
+    vercel_project_id: str = ''
+    vercel_team_id: str = ''
+    database_pool_size: int = 10
+    database_max_overflow: int = 20
     #: 单张图片上限
     max_asset_bytes: int = 15 * 1024 * 1024
     #: 反馈示意图上限

@@ -615,10 +615,29 @@ async function uploadImage(file) {
   const source = `upload://${crypto.randomUUID()}/${file.name}`;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
   const id = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
-  await api(`/api/assets/${id}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': file.type, 'X-Source-Url': encodeURIComponent(source) },
-    body: file,
+  const upload = await api(`/api/assets/uploads/${id}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.type,
+      'X-Source-Url': encodeURIComponent(source),
+      'X-Asset-Size': String(file.size),
+    },
+  });
+  if (upload.exists) return id;
+  const chunkCount = Math.ceil(file.size / upload.chunk_size);
+  const bytes = await file.arrayBuffer();
+  const checksum = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const sha256 = [...checksum].map((b) => b.toString(16).padStart(2, '0')).join('');
+  for (let index = 0; index < chunkCount; index++) {
+    await api(`/api/assets/uploads/${upload.upload_id}/${index}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file.slice(index * upload.chunk_size, (index + 1) * upload.chunk_size),
+    });
+  }
+  await api(`/api/assets/uploads/${upload.upload_id}/complete`, {
+    method: 'POST',
+    json: { source_url: source, mime: file.type, size: file.size, sha256, chunk_count: chunkCount },
   });
   return id;
 }

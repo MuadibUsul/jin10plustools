@@ -31,8 +31,8 @@ USER plus
 RUN python -m app.services.runtime_lock /srv/requirements.lock
 
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"
 
-# 启动前自动执行数据库迁移
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"]
+# Open the listener immediately. Schema migrations run asynchronously from the
+# FastAPI lifespan so a large database upgrade cannot exceed Vercel's container
+# startup deadline before the service binds to PORT.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-80} --proxy-headers --forwarded-allow-ips='*'"]

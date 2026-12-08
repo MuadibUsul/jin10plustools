@@ -16,6 +16,7 @@ from app.db.models import Asset, Issue, Material, utcnow
 from app.deps import CurrentUser, DbSession, Editor
 from app.schemas import GenerateRequest, IssueOut, MaterialEdits, MaterialOut, MaterialPatch, PreviewOut
 from app.services.issue_builder import IssueBuildError, build_issue, preview_image_zip, preview_issue
+from app.services.storage import read_bytes
 
 router = APIRouter(prefix="/api", tags=["issues"])
 
@@ -208,7 +209,7 @@ def list_issues(
 @router.get("/issues/{issue_id}/file")
 def download(
     issue_id: uuid.UUID, db: DbSession, user: CurrentUser, format: Literal["pdf", "pptx"] = "pdf"
-) -> FileResponse:
+) -> Response:
     issue = db.get(Issue, issue_id)
     if issue is None or issue.team_id != user.team_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="日报不存在")
@@ -217,12 +218,22 @@ def download(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="该日报没有 PDF，请下载 PPT")
     root = get_settings().storage_dir.resolve()
     path = (root / rel).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
+    if not path.is_relative_to(root):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="日报文件不存在")
     filename = f"PLUS日报-{issue.issue_date:%Y-%m-%d}.{format}"
     media = "application/pdf" if format == "pdf" else (
         "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     )
+    if get_settings().storage_backend == 'supabase':
+        content = read_bytes(path)
+        if content is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="日报文件不存在")
+        return Response(content, media_type=media, headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
+            "Cache-Control": "private, no-cache",
+        })
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="日报文件不存在")
     return FileResponse(
         path, media_type=media, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"}
     )

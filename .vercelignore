@@ -1,0 +1,9 @@
+# Local/private state is provisioned from Supabase, never bundled into deployments.
+jin10-server/data/
+**/.venv/
+**/node_modules/
+**/__pycache__/
+**/.pytest_cache/
+**/*.pyc
+jin10-extension/dist/
+supabase/.temp/

@@ -2,6 +2,7 @@ from __future__ import annotations
 import shutil
 import json
 import uuid
+import logging
 from datetime import date, datetime
 from typing import Annotated, Literal
 
@@ -21,6 +22,7 @@ from app.briefs.delivery import complete_body
 from app.services.image_delivery import download_name
 
 router=APIRouter(prefix='/api/briefs',tags=['fixed briefs'])
+log=logging.getLogger('plus.briefs-api')
 
 
 class JobRequest(BaseModel):
@@ -81,9 +83,9 @@ def visible(db,user,item):
 def categories(db:DbSession,user:CurrentUser):
     config=db.get(BriefConfig,user.team_id)
     return {'categories':[{'id':key,'label':label,'image_required':key!='oil_etf'} for key,label in CATEGORIES.items()],
-            'schedule_enabled':bool(config and config.enabled),'window':'每日 08:00—10:00（北京时间）；后台分周期补数',
+            'schedule_enabled':False,'window':'固定快讯手动触发；后台数据补查按策略运行',
             'data_collection_enabled':bool(config and config.data_enabled),
-            'date_policy':'A股、银行间及美股分别按市场日历取前一交易日；AI指标按自然日且保持手动生成。休市不重复生成同一数据日。',
+            'date_policy':'固定快讯由编辑手动触发；A股、银行间及美股按各自市场日历取前一交易日，AI指标按自然日。',
             'can_edit':user.role in (Role.ADMIN,Role.EDITOR),'can_configure':user.role==Role.ADMIN}
 
 
@@ -156,15 +158,17 @@ def data_series(db:DbSession,user:CurrentUser,category:Literal[*CATEGORIES],
 
 @router.put('/config')
 def config(body:ConfigRequest,db:DbSession,user:Editor):
-    if user.role!=Role.ADMIN:raise HTTPException(403,'仅管理员可修改排期')
+    if user.role!=Role.ADMIN:raise HTTPException(403,'仅管理员可修改后台数据采集设置')
+    if body.enabled:
+        raise HTTPException(422,'固定快讯已改为手动触发，不能启用定时生产')
     item=db.get(BriefConfig,user.team_id)
     if not item:item=BriefConfig(team_id=user.team_id);db.add(item)
-    item.enabled=body.enabled;item.updated_at=utcnow()
+    item.enabled=False;item.updated_at=utcnow()
     if body.data_enabled is not None:item.data_enabled=body.data_enabled
     from app.services.business_history import record
     record(db,db.get(Team,user.team_id),user.id)
     db.commit()
-    return {'enabled':item.enabled,'data_enabled':item.data_enabled}
+    return {'enabled':False,'data_enabled':item.data_enabled}
 
 
 @router.get('/issues')
@@ -215,7 +219,13 @@ def jobs(body:JobRequest,db:DbSession,user:Editor):
                 user_id=user.id,unique=True,render_base_version=render_base_version)
     if job.action != body.action or job.render_base_version != render_base_version:
         raise HTTPException(409, '该栏目已有其他任务，请等待结束后重试')
-    db.commit();return job_out(job)
+    db.commit()
+    try:
+        from app.api.worker_schedule import wake_worker_if_allowed
+        wake_worker_if_allowed()
+    except RuntimeError:
+        log.exception('Brief job was queued but the Vercel Daemon could not be woken')
+    return job_out(job)
 
 
 @router.post('/manual-compute',status_code=202)
@@ -242,6 +252,11 @@ def manual_compute(body:ManualComputeRequest,db:DbSession,user:Editor):
     if job.manual_capture != capture:
         raise HTTPException(409,'该栏目刚开始执行其他任务，请稍后重新提交人工数据')
     db.commit()
+    try:
+        from app.api.worker_schedule import wake_worker_if_allowed
+        wake_worker_if_allowed()
+    except RuntimeError:
+        log.exception('Manual data job was queued but the Vercel Daemon could not be woken')
     return job_out(job)
 
 
@@ -403,10 +418,14 @@ def barometer_history(id:uuid.UUID,number:int,metric:Literal['buffett','erp'],db
     root=root_for(issue.team_id).resolve()
     folder=(root/(version.payload or {}).get('artifact_dir','')).resolve()
     source=(folder/'us-snapshot.json').resolve()
-    if not folder.is_relative_to(root) or source.parent!=folder or not source.is_file():
+    if not folder.is_relative_to(root) or source.parent!=folder:
         raise HTTPException(409,'所选版本缺少历史数据快照')
     try:
-        snapshot=json.loads(source.read_text(encoding='utf-8'))
+        from app.services.storage import read_bytes
+        raw_snapshot=read_bytes(source)
+        if raw_snapshot is None:
+            raise ValueError('历史数据快照不存在')
+        snapshot=json.loads(raw_snapshot.decode('utf-8'))
         if snapshot['target']!=version.payload.get('data_date'):
             raise ValueError('快照数据日与稿件版本不符')
         from app.briefs.engines.us_barometer.run import history_csv

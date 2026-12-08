@@ -34,8 +34,8 @@ def get_engine() -> Engine:
     return create_engine(
         url,
         pool_pre_ping=True,
-        pool_size=10,
-        max_overflow=20,
+        pool_size=get_settings().database_pool_size,
+        max_overflow=get_settings().database_max_overflow,
         pool_timeout=30,
         pool_recycle=1800,
     )

@@ -14,11 +14,13 @@ import { nowIso } from '@/shared/time';
 import { getImage } from './assetStore';
 import { dedupeKeys } from './materialService';
 import type { MaterialRepository } from './repository/MaterialRepository';
-import { fetchChanges, fromServer, missingAssets, pushMaterials, uploadAsset } from './api/serverApi';
+import { fetchChanges, fromServer, missingAssets, pushMaterials, pushPayloadBytes, uploadAsset } from './api/serverApi';
 import { getSession, getSyncState, updateSyncState, saveTeamQueue, readTeamQueue } from './settingsStore';
 import { inSession, SessionChanged } from './sessionScope';
 
 const PUSH_BATCH = 50;
+const PUSH_MAX_BYTES = 3_000_000;
+const PULL_BATCH = 10;
 const SYNCED_RETENTION_MS = 14 * 24 * 60 * 60_000;
 
 function assetIds(materials: NewsMaterial[]): string[] {
@@ -45,9 +47,15 @@ async function uploadMissingAssets(pending: NewsMaterial[], session: AuthSession
 }
 
 async function push(repo: MaterialRepository, pending: NewsMaterial[], session: AuthSession): Promise<number> {
-  for (let i = 0; i < pending.length; i += PUSH_BATCH) {
+  let offset = 0;
+  while (offset < pending.length) {
     await inSession(session,async()=>{});
-    const batch = pending.slice(i, i + PUSH_BATCH);
+    let end = Math.min(offset + PUSH_BATCH, pending.length);
+    while (end > offset + 1 && pushPayloadBytes(pending.slice(offset, end)) > PUSH_MAX_BYTES) end--;
+    const batch = pending.slice(offset, end);
+    if (pushPayloadBytes(batch) > PUSH_MAX_BYTES) {
+      throw new AppException('NETWORK', '单条素材超过云端同步大小限制，素材仍保留在本地，请联系管理员处理');
+    }
     const results = await pushMaterials(batch, session);
     for (const r of results) {
       const sent = batch.find(m => m.id === r.client_id);
@@ -55,6 +63,7 @@ async function push(repo: MaterialRepository, pending: NewsMaterial[], session: 
       const m = r.material ? fromServer(r.material) : null;
       await inSession(session,()=>repo.acknowledge(sent, m, dedupeKeys((m || sent).source_item_id, (m || sent).fingerprint)));
     }
+    offset = end;
   }
   return pending.length;
 }
@@ -63,7 +72,7 @@ async function pull(repo: MaterialRepository, cursor: string | null, session: Au
   let pulled = 0;
   for (;;) {
     await inSession(session,async()=>{});
-    const page = await fetchChanges(cursor, 200, session);
+    const page = await fetchChanges(cursor, PULL_BATCH, session);
     for (const item of page.items) {
       const m = fromServer(item);
       const applied=await inSession(session,()=>repo.applyRemote(m,dedupeKeys(m.source_item_id,m.fingerprint)));

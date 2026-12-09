@@ -21,11 +21,16 @@ def record(folder, step, message):
     temporary.replace(path)
 
 
-def read(folder, *, refresh_storage=False, cache_remote=True):
+def read(folder, *, refresh_storage=False, cache_remote=True, allow_remote=True):
     path = Path(folder)/'progress.json'
     try:
-        from app.services.storage import read_bytes
-        raw = read_bytes(path, refresh=refresh_storage, cache=cache_remote)
+        if allow_remote:
+            from app.services.storage import read_bytes
+            raw = read_bytes(path, refresh=refresh_storage, cache=cache_remote)
+        else:
+            # Card-list refreshes should never make one Storage request per old
+            # job. Live progress is refreshed remotely only while a job runs.
+            raw = path.read_bytes() if path.is_file() else None
         if raw is None or len(raw) > 64_000:
             return {}
         return json.loads(raw.decode('utf-8'))
@@ -42,7 +47,8 @@ def for_job(job, root):
     # API containers can retain an old /tmp copy while the separate worker
     # publishes newer progress snapshots to Supabase. Only running jobs need a
     # remote refresh; completed jobs are represented by their database status.
-    data = read(Path(root)/'runs'/str(job.id), refresh_storage=job.status == 'running', cache_remote=False)
+    data = read(Path(root)/'runs'/str(job.id), refresh_storage=True, cache_remote=False,
+                allow_remote=job.status == 'running')
     label = {'queued': '等待执行', 'running': '正在执行', 'waiting': '等待来源数据更新',
              'succeeded': '生成完成', 'failed': '生成失败', 'skipped': '任务已停止'}.get(job.status, job.status)
     if not data:

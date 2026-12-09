@@ -15,6 +15,7 @@ from sqlalchemy import and_,case,or_,select,text,update,func
 from app.config import get_settings
 from app.db.models import BriefConfig,BriefIssue,BriefJob,BriefVersion,BriefSourceSnapshot,BriefDataCheck,Team,utcnow
 from app.services.team_settings import briefs_ai
+from app.services.storage import sync_storage_dir
 from .delivery import default_notes
 from app.db.session import get_session_factory,get_engine
 from .policy import CATEGORIES,CHINA,expected_date,production_window,next_slot

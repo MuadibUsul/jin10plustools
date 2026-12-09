@@ -1,10 +1,12 @@
 """Bounded, atomic task progress shared by the worker, runner and API."""
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 TOTAL_STEPS = 6
+log = logging.getLogger('plus.brief-progress')
 
 
 def record(folder, step, message):
@@ -28,6 +30,11 @@ def read(folder, *, refresh_storage=False, cache_remote=True):
             return {}
         return json.loads(raw.decode('utf-8'))
     except (OSError, ValueError):
+        return {}
+    except Exception:
+        # A missing or temporarily unavailable Supabase Storage object must not
+        # turn an otherwise valid queued-job response into HTTP 500.
+        log.warning('Could not read persisted brief progress snapshot', exc_info=True)
         return {}
 
 

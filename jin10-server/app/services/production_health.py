@@ -95,9 +95,9 @@ def production_status(db,team_id,now=None):
             item['last_verified_at']=checked.created_at.isoformat() if checked else None
             item['last_attempt_ok']=attempt.report.get('current_data_valid',False) if attempt else None
             item['status']='latest_available' if actual and recent else 'verification_stale' if actual else 'awaiting_source'
-            if (scheduled or collecting) and item['status']=='verification_stale':
+            if collecting and item['status']=='verification_stale':
                 alerts.append({'code':'source_verification_stale','category':category,'message':'原油发行方最近成功核查超过26小时或尚无可验证记录；请检查抓取任务'})
-            elif (scheduled or collecting) and recent and item['last_attempt_ok'] is False and now-aware(checked.created_at)>timedelta(hours=2):
+            elif collecting and recent and item['last_attempt_ok'] is False and now-aware(checked.created_at)>timedelta(hours=2):
                 alerts.append({'code':'source_check_failed','category':category,'message':'原油发行方最新核查失败，已保留最近可用数据；请检查取数任务'})
         pending=pending_by_cat.get(category)
         if pending:
